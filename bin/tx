@@ -14,6 +14,7 @@
 #                   (for a terminal split next to tmux; inside tmux use prefix b)
 #   tx --bar-toggle left bar inside tmux that follows you (bound to prefix b)
 #   tx --bar-swap   swap the bar between a column and a row (bound to prefix B)
+#   tx --bar-preview  show or hide the bar's preview from any pane (prefix P)
 #   tx -l           print the list and exit (no fzf)
 #
 # In the picker:  enter = jump   ctrl-n = new window in the highlighted session
@@ -305,6 +306,19 @@ bar_swap() {
   tmux display-message ${TX_CLIENT:+-c "$TX_CLIENT"} "tx: bar on the $pos (prefix B to swap)"
 }
 
+# prefix P: show or hide the bar's preview without moving the cursor into the
+# bar. Sends ctrl-/ to the bar as the raw byte 0x1f, which fzf reads as ctrl-/
+# whatever key mode the pane uses.
+bar_preview_toggle() {
+  local sb
+  sb="$(bar_panes "$(cur_server)" | head -1)"
+  if [ -z "$sb" ]; then
+    tmux display-message ${TX_CLIENT:+-c "$TX_CLIENT"} "tx: the bar is closed (prefix b opens it)"
+    return 0
+  fi
+  tmux send-keys -t "$sb" -H 1f
+}
+
 # Persistent picker for a terminal split next to tmux. Refreshes every 3 s.
 # Enter / double-click moves your tmux terminal; the sidebar stays open.
 sidebar() {
@@ -366,6 +380,7 @@ case "${1:-}" in
   --list-raw) list; exit 0 ;;
   --bar-toggle) bar_toggle; exit 0 ;;
   --bar-swap) bar_swap; exit 0 ;;
+  --bar-preview) bar_preview_toggle; exit 0 ;;
   --bar-follow) bar_follow; exit 0 ;;
   --bar-cleanup) bar_cleanup; exit 0 ;;
   -s|--sidebar) command -v fzf >/dev/null || { echo "tx: needs fzf"; exit 1; }; sidebar; exit 0 ;;

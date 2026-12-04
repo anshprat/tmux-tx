@@ -49,6 +49,7 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | `prefix J` | Go to the agent that has waited longest for you, on any server |
 | `prefix b` | Open or close the left bar. It follows you to every window and server |
 | `prefix B` | Swap the bar between a left column and a top row (right column ↔ bottom row) |
+| `prefix P` | Show or hide the bar's preview, from any pane. The cursor stays where it is |
 | `prefix s` | Tree of sessions on this server, with agent glyphs |
 | `prefix w` | Tree of windows on this server, with agent glyphs |
 | `prefix c` | New window in the current folder |
@@ -75,6 +76,11 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | `ctrl-/` | Show or hide a preview |
 | `Esc` | Clear the filter |
 | `ctrl-c` | Close the bar on all servers |
+
+These keys work only when the cursor is in the bar: click it, or press
+`prefix` and an arrow key. `prefix b` puts the cursor in the bar; `prefix B`
+does not. To show or hide the preview without moving the cursor, press
+`prefix P`.
 
 The bar refreshes every 3 seconds.
 
