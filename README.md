@@ -13,11 +13,13 @@ web dashboard. It also works with plain tmux.
 ## Install
 
 ```sh
-git clone git@github.com-anshprat:anshprat/tmux-tx.git ~/code/anshprat/tmux-tx
-~/code/anshprat/tmux-tx/install.sh
+git clone https://github.com/anshprat/tmux-tx.git
+tmux-tx/install.sh
 ```
 
-Requirements: tmux 3.3 or newer, a recent fzf (`brew install tmux fzf`), bash.
+Requirements: macOS or Linux, bash, tmux 3.3 or newer, and a recent fzf
+(`brew install tmux fzf`). Linux distro fzf packages can be too old; Homebrew
+on Linux has a current one. `install.sh` checks both versions.
 
 `install.sh` does these steps:
 
@@ -150,8 +152,8 @@ snapshot of each server's sessions, windows and pane folders on every change.
 
 ```sh
 rk mux snapshot list               # servers with a snapshot
-rk mux snapshot show noon          # session → window → pane, folder, command
-rk mux snapshot restore noon       # recreate it: fresh shells in the saved folders
+rk mux snapshot show <server>      # session → window → pane, folder, command
+rk mux snapshot restore <server>   # recreate it: fresh shells in the saved folders
 ```
 
 - Restore gives fresh shells. Restart agents yourself, for example `claude --resume`.
@@ -159,3 +161,7 @@ rk mux snapshot restore noon       # recreate it: fresh shells in the saved fold
 - Details: `rk skill restore`.
 
 More HexoKit notes: [docs/hexokit.md](docs/hexokit.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
