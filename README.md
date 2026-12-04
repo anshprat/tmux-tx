@@ -3,7 +3,8 @@
 `tx` jumps between every tmux window on every tmux server, from the terminal.
 
 - An fzf picker with a live preview of each window.
-- A left bar that stays open and follows you to every window and server.
+- A bar that stays open and follows you to every window and server. It is a
+  left column or a top row; `prefix B` swaps the two.
 - Agent-state glyphs: `!` waiting on you, `●` working, `○` idle.
 
 It started as a terminal-only replacement for the [HexoKit](https://hexokit.com)
@@ -45,6 +46,7 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | `prefix j` | Open the picker: every window on every server, with a live preview |
 | `prefix J` | Go to the agent that has waited longest for you, on any server |
 | `prefix b` | Open or close the left bar. It follows you to every window and server |
+| `prefix B` | Swap the bar between a left column and a top row (right column ↔ bottom row) |
 | `prefix s` | Tree of sessions on this server, with agent glyphs |
 | `prefix w` | Tree of windows on this server, with agent glyphs |
 | `prefix c` | New window in the current folder |
@@ -73,6 +75,22 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | `ctrl-c` | Close the bar on all servers |
 
 The bar refreshes every 3 seconds.
+
+### Bar position and size
+
+`prefix B` changes the position on every server until the server restarts.
+To set the start position, add these tmux options to your own config: on
+HexoKit, a file in `~/.config/hexokit/tmux.d/`; in plain tmux, `~/.tmux.conf`.
+
+```tmux
+set -g @tx_sidebar_pos top      # left (default), right, top or bottom
+set -g @tx_sidebar_width 46     # columns, for left or right
+set -g @tx_sidebar_height 12    # lines, for top or bottom
+```
+
+A row is full width, so it also shows the FOLDER column, and its preview
+opens on the right. For a terminal split outside tmux, run
+`TX_BAR_POS=top tx -s` to get the row layout.
 
 ### Mouse
 
@@ -121,7 +139,9 @@ option works.
 - **Left bar.** One pane per server, marked with `@tx_sidebar=1`. tmux hooks run
   `tx --bar-follow` when you change window or session or attach, and
   `tx --bar-cleanup` when you detach. A lock stops the 3 hooks of one attach
-  from creating 3 bars.
+  from creating 3 bars. The pane option `@tx_bar_pos` records the position the
+  bar was made for. When it differs from `@tx_sidebar_pos` (after `prefix B`),
+  `--bar-follow` replaces the bar with one of the new shape.
 
 ## Restore after a crash or reboot
 
