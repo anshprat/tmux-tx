@@ -127,10 +127,10 @@ uninstall() {
     for h in session-window-changed client-session-changed client-attached client-detached; do
       tmux -L "$srv" set-hook -gu "$h[42]" 2>/dev/null || true
     done
-    tmux -L "$srv" unbind j \; unbind J \; unbind b \; unbind '\' \
+    tmux -L "$srv" unbind j \; unbind J \; unbind b \; unbind B \; unbind '\' \
       \; bind c new-window \; bind s choose-tree -Zs \; bind w choose-tree -Zw \; bind - delete-buffer \
       \; set -gu @tx_agent \; set -gu window-status-format \; set -gu window-status-current-format \
-      \; set -gu status-left \; set -gu status-left-length 2>/dev/null || true
+      \; set -gu status-left \; set -gu status-left-length \; set -gu @tx_sidebar_pos 2>/dev/null || true
     IFS=, read -ra list <<<"$(tmux -L "$srv" display-message -p '#{config_files}' 2>/dev/null || true)"
     for f in "${list[@]}"; do [ -f "$f" ] && tmux -L "$srv" source-file "$f" 2>/dev/null; done
     ok "removed tx keys and hooks from tmux server '$srv'"
