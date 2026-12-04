@@ -53,6 +53,8 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | `prefix s` | Tree of sessions on this server, with agent glyphs |
 | `prefix w` | Tree of windows on this server, with agent glyphs |
 | `prefix c` | New window in the current folder |
+| `prefix S` | New session on this server, in the current folder. Asks a name (empty = tmux picks one), then takes you there |
+| `prefix N` | New tmux server, in the current folder. Asks a name, then takes you there. With HexoKit it runs `rk mux new`, so the server gets HexoKit's config and snapshots |
 | `prefix \` | Split side by side, in the current folder |
 | `prefix -` | Split stacked, in the current folder |
 

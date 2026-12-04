@@ -15,6 +15,8 @@
 #   tx --bar-toggle left bar inside tmux that follows you (bound to prefix b)
 #   tx --bar-swap   swap the bar between a column and a row (bound to prefix B)
 #   tx --bar-preview  show or hide the bar's preview from any pane (prefix P)
+#   tx --new-session  new session here, in your folder (prefix S asks the name)
+#   tx --new-server   new tmux server, in your folder (prefix N asks the name)
 #   tx -l           print the list and exit (no fzf)
 #
 # In the picker:  enter = jump   ctrl-n = new window in the highlighted session
@@ -102,6 +104,60 @@ new_window() {
   path="$(tmux -L "$srv" display-message -p -t "$wid" '#{pane_current_path}')"
   nwid="$(tmux -L "$srv" new-window -d -a -t "$wid" -c "$path" -P -F '#{window_id}')"
   jump "$srv" "$nwid"
+}
+
+# --- New session / new server (prefix S / prefix N) ---------------------------
+# The key binding asks for a name with command-prompt and stores it in the
+# server option @tx_input. tx reads it here. (An option, not a shell argument,
+# so any characters in the name are safe.)
+prompt_input() {
+  tmux show -gqv @tx_input 2>/dev/null || true
+  tmux set -gu @tx_input 2>/dev/null || true
+}
+
+# Folder of the pane your terminal shows.
+client_dir() {
+  tmux display-message -p ${TX_CLIENT:+-c "$TX_CLIENT"} '#{pane_current_path}'
+}
+
+say() { tmux display-message ${TX_CLIENT:+-c "$TX_CLIENT"} "tx: $*"; }
+
+# prefix S: new session on this server, in your current folder, then go there.
+# An empty name lets tmux pick one (0, 1, …).
+new_session() {
+  local name dir srv out
+  name="$(prompt_input)"; dir="$(client_dir)"; srv="$(cur_server)"
+  if ! out="$(tmux -L "$srv" new-session -d ${name:+-s "$name"} -c "$dir" -P -F '#{window_id}' 2>&1)"; then
+    say "$out"; return 0
+  fi
+  jump "$srv" "$out"
+}
+
+# prefix N: new tmux server with one session (both named <name>), in your
+# current folder, then go there. With HexoKit, `rk mux new` creates it, so it
+# gets HexoKit's config, the tx keys and layout snapshots. Without HexoKit it
+# loads the same config as this server: one file = the -f it started with;
+# several = tmux's default list, so no -f.
+new_server() {
+  local name dir rk files conf='' wid
+  name="$(prompt_input)"; dir="$(client_dir)"
+  case "$name" in
+    '') say "a new server needs a name"; return 0 ;;
+    *[!A-Za-z0-9_-]*) say "server names: letters, digits, - and _ only"; return 0 ;;
+  esac
+  if tmux -L "$name" list-sessions >/dev/null 2>&1; then say "server $name already exists"; return 0; fi
+  rk="$(command -v rk || command -v hexokit || true)"
+  if [ -n "$rk" ]; then
+    "$rk" mux new "$name" >/dev/null 2>&1 || { say "rk mux new $name failed"; return 0; }
+    # rk starts the first pane in your home folder: restart it in $dir.
+    tmux -L "$name" respawn-pane -k -t "=$name:" -c "$dir"
+  else
+    files="$(tmux display-message -p '#{config_files}')"
+    case "$files" in *,*|'') ;; *) conf="$files" ;; esac
+    tmux -L "$name" ${conf:+-f "$conf"} new-session -d -s "$name" -c "$dir"
+  fi
+  wid="$(tmux -L "$name" list-windows -t "=$name" -F '#{window_id}' | head -1)"
+  jump "$name" "$wid"
 }
 
 # The tmux client (your terminal) to move. HexoKit keeps a hidden control-mode
@@ -381,6 +437,8 @@ case "${1:-}" in
   --bar-toggle) bar_toggle; exit 0 ;;
   --bar-swap) bar_swap; exit 0 ;;
   --bar-preview) bar_preview_toggle; exit 0 ;;
+  --new-session) new_session; exit 0 ;;
+  --new-server) new_server; exit 0 ;;
   --bar-follow) bar_follow; exit 0 ;;
   --bar-cleanup) bar_cleanup; exit 0 ;;
   -s|--sidebar) command -v fzf >/dev/null || { echo "tx: needs fzf"; exit 1; }; sidebar; exit 0 ;;
