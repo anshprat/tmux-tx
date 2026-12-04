@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# tx — jump to any tmux window on any tmux server, from the terminal.
+#
+# A terminal-only stand-in for the HexoKit sidebar:
+#   - lists every window on every tmux server (one socket = one HexoKit "server")
+#   - shows the agent state that HexoKit's agent hooks write (@rk_pane_agent_state)
+#   - live preview of the window's active pane
+#   - Enter jumps there (switch-client on the same server, re-attach across servers)
+#
+# Usage:
+#   tx              fzf picker (works inside or outside tmux)
+#   tx -w           jump straight to the agent that has waited longest for you
+#   tx -s           sidebar: stays open, refreshes, moves your tmux terminal
+#                   (for a terminal split next to tmux; inside tmux use prefix b)
+#   tx --bar-toggle left bar inside tmux that follows you (bound to prefix b)
+#   tx -l           print the list and exit (no fzf)
+#
+# In the picker:  enter = jump   ctrl-n = new window in the highlighted session
+#                 ctrl-r = reload   ctrl-/ = move or hide the preview
+#
+# AGENT column:  ! waiting (on you)   ● active (working)   ○ idle
+#
+# Env:
+#   TX_SKIP_SERVERS   space-separated servers to hide (default: "rk-daemon")
+
+set -euo pipefail
+
+SOCKDIR="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+SKIP_SERVERS=" ${TX_SKIP_SERVERS:-rk-daemon} "
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+
+TAB=$'\t'
+Y=$'\033[33m' G=$'\033[32m' D=$'\033[90m' B=$'\033[1m' R=$'\033[0m'
+
+servers() {
+  local sock srv
+  for sock in "$SOCKDIR"/*; do
+    [ -S "$sock" ] || continue
+    srv="${sock##*/}"
+    case "$SKIP_SERVERS" in *" $srv "*) continue ;; esac
+    printf '%s\n' "$srv"
+  done
+}
+
+# Raw rows: server, window_id, session, index, name, agent_state, path
+rows() {
+  local srv
+  for srv in $(servers); do
+    tmux -L "$srv" list-windows -a -F \
+      "$srv$TAB#{window_id}$TAB#{session_name}$TAB#{window_index}$TAB#{window_name}$TAB#{P:#{@rk_pane_agent_state} }$TAB#{pane_current_path}" \
+      2>/dev/null || true
+  done | awk -F'\t' '$3 !~ /^_rk-/'
+}
+
+# Display rows: hidden fields 1-2 (server, window_id), visible field 3 (pretty line).
+# Field 4 (hidden) is "<state>:<since-epoch>", used by -w.
+# Line 1 is the column header (fzf shows it with --header-lines=1).
+list() {
+  # awk, not `while read`: read collapses empty tab-separated fields.
+  # Pad each field BEFORE adding colour codes, or the escape bytes break alignment.
+  # TX_COMPACT=1 (sidebar): glyph, server, session, #, window. No folder.
+  rows | awk -F'\t' -v OFS='\t' -v home="$HOME" -v compact="${TX_COMPACT:-}" \
+      -v Y="$Y" -v G="$G" -v D="$D" -v B="$B" -v R="$R" '
+    function fit(s, w) { return length(s) > w ? substr(s, 1, w - 1) "…" : sprintf("%-" w "s", s) }
+    BEGIN {
+      if (compact) hdr = sprintf("  %s %s %2s %s", fit("SERVER", 9), fit("SESSION", 12), "#", "WINDOW")
+      else hdr = sprintf("%-9s %s %s %s %s %s", "AGENT", fit("SERVER", 12), fit("SESSION", 16), "  #", fit("WINDOW", 30), "FOLDER")
+      print "", "", B hdr R, "header:0"
+    }
+    {
+      srv=$1; wid=$2; sess=$3; idx=$4; name=$5; path=$7
+      # $6 holds one state per pane ("idle:… waiting:… "). Keep the most urgent.
+      kind = ""; since = 0; best = 0
+      np = split($6, ps, " ")
+      for (i = 1; i <= np; i++) {
+        split(ps[i], st, ":")
+        rank = (st[1] == "waiting" ? 3 : st[1] == "active" ? 2 : st[1] == "idle" ? 1 : 0)
+        if (rank > best) { best = rank; kind = st[1]; since = st[2] }
+      }
+      if (kind == "waiting")     agent = Y B "! waiting" R
+      else if (kind == "active") agent = G "● active " R
+      else if (kind == "idle")   agent = D "○ idle   " R
+      else                       agent = "         "
+      if (index(path, home) == 1) path = "~" substr(path, length(home) + 1)
+      if (compact)
+        line = substr(agent, 1, index(agent, " ") - 1) R " " D fit(srv, 9) R " " B fit(sess, 12) R " " sprintf("%2s", idx) " " name
+      else
+        line = agent " " D fit(srv, 12) R " " B fit(sess, 16) R " " sprintf("%3s", idx) " " fit(name, 30) " " D path R
+      print srv, wid, line, kind ":" since
+    }'
+}
+
+# New window in the same session as <window_id>, in that window's folder, then jump.
+new_window() {
+  local srv="$1" wid="$2" path nwid
+  path="$(tmux -L "$srv" display-message -p -t "$wid" '#{pane_current_path}')"
+  nwid="$(tmux -L "$srv" new-window -d -a -t "$wid" -c "$path" -P -F '#{window_id}')"
+  jump "$srv" "$nwid"
+}
+
+# The tmux client (your terminal) to move. HexoKit keeps a hidden control-mode
+# (-CC) client on every server, so a bare switch-client/detach-client can hit
+# that one instead of yours. Order: $TX_CLIENT (set by the tmux key binding),
+# else the most recently active non-control client on this session.
+my_client() {
+  if [ -n "${TX_CLIENT:-}" ]; then printf '%s\n' "$TX_CLIENT"; return; fi
+  local sess
+  sess="$(tmux display-message -p '#{session_id}')"
+  tmux list-clients -t "$sess" -F '#{client_control_mode} #{client_activity} #{client_name}' \
+    | awk '$1 == 0' | sort -k2 -n | tail -1 | cut -d' ' -f3-
+}
+
+# Which tmux client to move, as "<server><TAB><client>". Empty = none (attach here).
+# Sidebar mode: your most recently active terminal on ANY server.
+target_client() {
+  local srv
+  if [ -n "${TX_SIDEBAR:-}" ]; then
+    # Sidebar pane inside tmux: the client viewing it is on this server.
+    # Sidebar in a terminal split outside tmux: look on every server.
+    local list="$(servers)"
+    [ -n "${TMUX:-}" ] && list="$(cur_server)"
+    for srv in $list; do
+      tmux -L "$srv" list-clients -F "#{client_control_mode} #{client_activity} $srv #{client_name}" 2>/dev/null || true
+    done | awk '$1 == 0' | sort -k2 -n | tail -1 | awk -v OFS='\t' '{ print $3, $4 }'
+    return
+  fi
+  [ -n "${TMUX:-}" ] || return 0
+  local cur="${TMUX%%,*}" client
+  cur="${cur##*/}"
+  client="$(my_client)"
+  [ -n "$client" ] || { echo "tx: cannot find your tmux client" >&2; exit 1; }
+  printf '%s\t%s\n' "$cur" "$client"
+}
+
+jump() {
+  local srv="$1" wid="$2" tc csrv client
+  tc="$(target_client)"
+  if [ -z "$tc" ]; then
+    if [ -n "${TX_SIDEBAR:-}" ]; then echo "No tmux terminal is open. Run tx in another terminal first."; return 0; fi
+    exec tmux -L "$srv" attach-session -t "$wid"
+  fi
+  csrv="${tc%%"$TAB"*}"; client="${tc#*"$TAB"}"
+  if [ "$csrv" = "$srv" ]; then
+    tmux -L "$srv" switch-client -c "$client" -t "$wid"
+  else
+    # Different server: replace that client with an attach to the other server.
+    tmux -L "$csrv" detach-client -t "$client" -E "tmux -L '$srv' attach-session -t '$wid'"
+  fi
+  if [ -n "${TX_SIDEBAR:-}" ]; then
+    tmux -L "$srv" display-message -p -t "$wid" "→ $srv  #{session_name}:#{window_index} #{window_name}"
+  fi
+}
+
+# --- Left bar inside tmux (prefix b) ------------------------------------------
+# One sidebar pane per server, marked with the pane option @tx_sidebar=1.
+# tmux hooks call --bar-follow on every window/session change and attach, and
+# --bar-cleanup on detach. The flag file means "the bar is on" for all servers.
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tx"
+BAR_FLAG="$STATE_DIR/sidebar-on"
+
+cur_server() { local s="${TMUX%%,*}"; printf '%s\n' "${s##*/}"; }
+
+bar_panes() {  # all sidebar pane ids on server $1
+  tmux -L "$1" list-panes -a -F '#{@tx_sidebar} #{pane_id}' 2>/dev/null | awk '$1 == 1 { print $2 }'
+}
+
+bar_kill_all() {  # $1 = server
+  local sb
+  for sb in $(bar_panes "$1"); do tmux -L "$1" kill-pane -t "$sb" 2>/dev/null || true; done
+}
+
+# Put the bar in the window your terminal shows. Returns 0 if it was already
+# there, 1 if it moved or was created (the caller then checks again).
+bar_place() {
+  local srv="$1" wid sb extra width
+  # Follow YOUR terminal (latest non-control client), not the session the hook
+  # fired for: HexoKit changes windows in its own hidden sessions too.
+  wid="$(tmux -L "$srv" list-clients -F '#{client_control_mode} #{client_activity} #{window_id}' \
+    | awk '$1 == 0' | sort -k2 -n | tail -1 | awk '{ print $3 }')"
+  [ -n "$wid" ] || return 0
+  sb=""
+  for extra in $(bar_panes "$srv"); do
+    if [ -z "$sb" ]; then sb="$extra"; else tmux -L "$srv" kill-pane -t "$extra"; fi
+  done
+  if [ -n "$sb" ]; then
+    [ "$(tmux -L "$srv" display-message -p -t "$sb" '#{window_id}')" = "$wid" ] && return 0
+    width="$(tmux -L "$srv" display-message -p -t "$sb" '#{pane_width}')"   # keeps a dragged width
+    tmux -L "$srv" join-pane -hbf -d -l "$width" -s "$sb" -t "$wid"
+  else
+    width="$(tmux -L "$srv" show -gqv @tx_sidebar_width)"
+    sb="$(tmux -L "$srv" split-window -hbf -d -l "${width:-46}" -t "$wid" -P -F '#{pane_id}' "$SELF -s")"
+    tmux -L "$srv" set-option -p -t "$sb" @tx_sidebar 1
+  fi
+  return 1
+}
+
+bar_follow() {
+  [ -f "$BAR_FLAG" ] && [ -n "${TMUX:-}" ] || return 0
+  local srv lock i
+  srv="$(cur_server)"
+  lock="$STATE_DIR/lock-$srv"
+  # Several hooks fire at once (attach = 3 hooks). mkdir is atomic, so only one
+  # follower runs per server; the others wait for it, then find nothing to do.
+  for i in $(seq 40); do
+    mkdir "$lock" 2>/dev/null && break
+    # A lock older than 10 s belongs to a follower that died: take it over.
+    if [ -n "$(find "$lock" -maxdepth 0 -mtime +10s 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; fi
+    sleep 0.05
+  done
+  [ -d "$lock" ] || return 0
+  trap "rmdir '$lock' 2>/dev/null || true" EXIT   # expand now: \$lock is local
+  for i in 1 2 3; do bar_place "$srv" && break; done
+}
+
+bar_cleanup() {  # after a detach: drop this server's bar if none of your terminals remain
+  [ -n "${TMUX:-}" ] || return 0
+  local srv
+  srv="$(cur_server)"
+  tmux -L "$srv" list-clients -F '#{client_control_mode}' | grep -qx 0 && return 0
+  bar_kill_all "$srv"
+}
+
+bar_off() {
+  rm -f "$BAR_FLAG"
+  local srv
+  for srv in $(servers); do bar_kill_all "$srv"; done
+}
+
+bar_toggle() {
+  if [ -f "$BAR_FLAG" ]; then bar_off; return; fi
+  mkdir -p "$STATE_DIR"; : >"$BAR_FLAG"
+  bar_follow
+  local sb; sb="$(bar_panes "$(cur_server)" | head -1)"
+  [ -z "$sb" ] || tmux select-pane -t "$sb"
+}
+
+# Persistent picker for a terminal split next to tmux. Refreshes every 3 s.
+# Enter / double-click moves your tmux terminal; the sidebar stays open.
+sidebar() {
+  export TX_SIDEBAR=1 TX_COMPACT=1
+  local rc=0
+  list | fzf --ansi --delimiter="$TAB" --with-nth=3 --no-sort --layout=reverse \
+    --prompt='tx> ' --header-lines=1 --track --id-nth=1,2 \
+    --header='! waiting  ● active  ○ idle
+enter/double-click: go   ctrl-n: new window   ctrl-/: preview   ctrl-c: quit' \
+    --footer=' ' \
+    --preview='tmux -L {1} capture-pane -e -p -t {2}' \
+    --preview-window='down,40%,follow,border-top,hidden' \
+    --bind="every(3):reload-sync($SELF --list-raw)" \
+    --bind="enter:transform-footer($SELF --jump {1} {2} 2>&1)+clear-query" \
+    --bind="double-click:transform-footer($SELF --jump {1} {2} 2>&1)" \
+    --bind="ctrl-n:transform-footer($SELF --new {1} {2} 2>&1)+reload-sync($SELF --list-raw)" \
+    --bind='esc:clear-query' \
+    --bind='ctrl-/:toggle-preview' || rc=$?
+  # ctrl-c (130) inside the tmux bar = "close the bar". A kill-pane (SIGHUP)
+  # ends this script before this line, so moving between servers keeps it on.
+  if [ "$rc" = 130 ] && [ -n "${TMUX_PANE:-}" ] \
+     && [ "$(tmux display-message -p -t "$TMUX_PANE" '#{@tx_sidebar}')" = 1 ]; then
+    bar_off
+  fi
+}
+
+case "${1:-}" in
+  -l) list | cut -f3; exit 0 ;;
+  -w)
+    pick="$(list | awk -F'\t' '$4 ~ /^waiting:/ { split($4, a, ":"); print a[2] "\t" $0 }' \
+      | sort -n | head -1 | cut -f2-)"
+    if [ -z "$pick" ]; then
+      [ -n "${TMUX:-}" ] && tmux display-message "tx: no agent is waiting" || echo "tx: no agent is waiting"
+      exit 0
+    fi
+    jump "$(cut -f1 <<<"$pick")" "$(cut -f2 <<<"$pick")"
+    exit 0 ;;
+  --list-raw) list; exit 0 ;;
+  --bar-toggle) bar_toggle; exit 0 ;;
+  --bar-follow) bar_follow; exit 0 ;;
+  --bar-cleanup) bar_cleanup; exit 0 ;;
+  -s|--sidebar) command -v fzf >/dev/null || { echo "tx: needs fzf"; exit 1; }; sidebar; exit 0 ;;
+  --jump) jump "$2" "$3"; exit 0 ;;   # tx --jump <server> <window_id>
+  --new) new_window "$2" "$3"; exit 0 ;;  # tx --new <server> <window_id>
+  -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$SELF"; exit 0 ;;
+esac
+
+command -v fzf >/dev/null || { echo "tx: needs fzf (brew install fzf)"; exit 1; }
+
+waiting="$(list | awk -F'\t' '$4 ~ /^waiting:/' | wc -l | tr -d ' ')"
+pick="$(
+  list | fzf --ansi --delimiter="$TAB" --with-nth=3 --no-sort --layout=reverse \
+    --prompt='tx> ' --header-lines=1 \
+    --header="$waiting waiting  ·  enter: jump  ctrl-n: new window here  ctrl-r: reload  ctrl-/: move preview" \
+    --preview='tmux -L {1} capture-pane -e -p -t {2}' \
+    --preview-window='right,45%,follow,border-left,<170(down,45%,follow,border-top)' \
+    --bind="ctrl-r:reload($SELF --list-raw)" \
+    --bind='ctrl-/:change-preview-window(right,45%,follow,border-left|down,45%,follow,border-top|hidden)' \
+    --expect=ctrl-n
+)" || exit 0
+
+# --expect prints the key on line 1 (empty for Enter) and the row on line 2.
+# Act here, after fzf exits, not with fzf's become(): become() gives the command
+# /dev/tty as stdin, and `tmux attach` refuses /dev/tty outside tmux.
+key="$(sed -n 1p <<<"$pick")"
+row="$(sed -n 2p <<<"$pick")"
+[ -n "$row" ] || exit 0
+srv="$(cut -f1 <<<"$row")"
+wid="$(cut -f2 <<<"$row")"
+if [ "$key" = "ctrl-n" ]; then
+  new_window "$srv" "$wid"
+else
+  jump "$srv" "$wid"
+fi

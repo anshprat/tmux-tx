@@ -1,0 +1,141 @@
+# tmux-tx
+
+`tx` jumps between every tmux window on every tmux server, from the terminal.
+
+- An fzf picker with a live preview of each window.
+- A left bar that stays open and follows you to every window and server.
+- Agent-state glyphs: `!` waiting on you, `●` working, `○` idle.
+
+It started as a terminal-only replacement for the [HexoKit](https://hexokit.com)
+web dashboard. It also works with plain tmux.
+
+## Install
+
+```sh
+git clone git@github.com-anshprat:anshprat/tmux-tx.git ~/code/anshprat/tmux-tx
+~/code/anshprat/tmux-tx/install.sh
+```
+
+Requirements: tmux 3.3 or newer, a recent fzf (`brew install tmux fzf`), bash.
+
+`install.sh` does these steps:
+
+1. Links `~/.local/bin/tx` to `bin/tx` in this repo.
+2. HexoKit installed: links `~/.config/hexokit/tmux.d/20-tx.conf` to `tmux/tx.conf`.
+3. No HexoKit: adds one `source-file` line to `~/.tmux.conf`.
+4. Reloads each running tmux server whose config loads `tx.conf`.
+
+| Option | Effect |
+|---|---|
+| `--tmux-conf` | Also add tx to `~/.tmux.conf`, for plain tmux servers next to HexoKit |
+| `--no-reload` | Do not reload running tmux servers |
+| `--uninstall` | Remove the links, the `~/.tmux.conf` line, and the keys and hooks on running servers |
+
+Updates: run `git pull` in this repo. The links point here, so there is nothing to copy.
+
+## Keyboard shortcuts
+
+Every tmux key starts with the **prefix**: press the prefix, release it, then press the key.
+The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
+
+### tmux keys added by tx
+
+| Keys | Action |
+|---|---|
+| `prefix j` | Open the picker: every window on every server, with a live preview |
+| `prefix J` | Go to the agent that has waited longest for you, on any server |
+| `prefix b` | Open or close the left bar. It follows you to every window and server |
+| `prefix s` | Tree of sessions on this server, with agent glyphs |
+| `prefix w` | Tree of windows on this server, with agent glyphs |
+| `prefix c` | New window in the current folder |
+| `prefix \` | Split side by side, in the current folder |
+| `prefix -` | Split stacked, in the current folder |
+
+### In the picker (`prefix j`, or `tx` in a shell)
+
+| Key | Action |
+|---|---|
+| Type | Filter by server, session, window name or folder |
+| `Enter` | Go to the selected window |
+| `ctrl-n` | Create a new window in the selected window's session and folder, then go to it |
+| `ctrl-/` | Move the preview: side, bottom, hidden |
+| `ctrl-r` | Reload the list |
+| `Esc` | Close the picker |
+
+### In the left bar (`prefix b`, or `tx -s` in a terminal split)
+
+| Key | Action |
+|---|---|
+| `Enter` or double-click | Move your terminal to the selected window. The bar stays open |
+| `ctrl-n` | Create a new window in the selected session and go to it |
+| `ctrl-/` | Show or hide a preview |
+| `Esc` | Clear the filter |
+| `ctrl-c` | Close the bar on all servers |
+
+The bar refreshes every 3 seconds.
+
+### Mouse
+
+- Drag a tmux pane border, or the left bar's border, to resize it.
+- Drag the line between the picker list and its preview to resize the preview.
+- Click a pane to select it. Click a window name in the status bar to go to it.
+
+### Built-in tmux keys worth learning first
+
+| Keys | Action |
+|---|---|
+| `prefix d` | Detach. Everything keeps running |
+| `prefix ,` | Rename the window |
+| `prefix 1` … `9`, `n`, `p` | Go to window by number, next, previous |
+| `prefix z` | Zoom the pane to the full window; press again to restore |
+| `prefix [` | Scroll mode (`q` to exit). The mouse wheel also works |
+| `prefix :` | tmux command prompt (Tab completes) |
+| `prefix ?` | List every key binding |
+
+### Command line
+
+```sh
+tx            # picker (inside or outside tmux)
+tx -w         # go to the agent that has waited longest for you
+tx -s         # left bar for a terminal split next to tmux (Ghostty: Cmd+D)
+tx -l         # print the list and exit
+tx --help
+```
+
+## Agent glyphs
+
+The glyphs read the tmux pane option `@rk_pane_agent_state`. HexoKit's agent
+hooks write it (`rk agent setup`), and they do not need the dashboard. Any hook
+that writes `waiting:<epoch>`, `active:<epoch>` or `idle:<epoch>` to that
+option works.
+
+## How it works
+
+- **Servers.** Each tmux socket (`tmux -L <name>`) is one server. `tx` lists all
+  sockets in `${TMUX_TMPDIR:-/tmp}/tmux-$UID`. It hides HexoKit's `rk-daemon`
+  server and `_rk-*` sessions. Set `TX_SKIP_SERVERS` to hide others.
+- **Moving your terminal.** On the same server, tx runs `switch-client`. On
+  another server, it runs `detach-client -E "tmux -L <server> attach …"`, which
+  re-attaches the same terminal. tx always names your client: HexoKit keeps a
+  hidden control-mode client on each server, and a bare command can hit it.
+- **Left bar.** One pane per server, marked with `@tx_sidebar=1`. tmux hooks run
+  `tx --bar-follow` when you change window or session or attach, and
+  `tx --bar-cleanup` when you detach. A lock stops the 3 hooks of one attach
+  from creating 3 bars.
+
+## Restore after a crash or reboot
+
+tx does not save sessions. With HexoKit, the daemon (`rk serve`) saves a
+snapshot of each server's sessions, windows and pane folders on every change.
+
+```sh
+rk mux snapshot list               # servers with a snapshot
+rk mux snapshot show noon          # session → window → pane, folder, command
+rk mux snapshot restore noon       # recreate it: fresh shells in the saved folders
+```
+
+- Restore gives fresh shells. Restart agents yourself, for example `claude --resume`.
+- Snapshots exist only while the daemon runs. Start it at login: `rk daemon autostart on`.
+- Details: `rk skill restore`.
+
+More HexoKit notes: [docs/hexokit.md](docs/hexokit.md).
