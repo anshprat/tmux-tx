@@ -160,6 +160,14 @@ BAR_FLAG="$STATE_DIR/sidebar-on"
 
 cur_server() { local s="${TMUX%%,*}"; printf '%s\n' "${s##*/}"; }
 
+# Seconds since $1 last changed. stat -c is GNU (Linux), stat -f is BSD (macOS).
+# Prints nothing if $1 is gone.
+age() {
+  local m
+  m="$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null)" || return 0
+  printf '%s\n' "$(( $(date +%s) - m ))"
+}
+
 bar_panes() {  # all sidebar pane ids on server $1
   tmux -L "$1" list-panes -a -F '#{@tx_sidebar} #{pane_id}' 2>/dev/null | awk '$1 == 1 { print $2 }'
 }
@@ -204,7 +212,8 @@ bar_follow() {
   for i in $(seq 40); do
     mkdir "$lock" 2>/dev/null && break
     # A lock older than 10 s belongs to a follower that died: take it over.
-    if [ -n "$(find "$lock" -maxdepth 0 -mtime +10s 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; fi
+    # (Not find -mtime +10s: GNU find rejects the "s" unit.)
+    if [ "$(age "$lock")" -gt 10 ] 2>/dev/null; then rmdir "$lock" 2>/dev/null || true; fi
     sleep 0.05
   done
   [ -d "$lock" ] || return 0
