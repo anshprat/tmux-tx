@@ -25,6 +25,8 @@
 #   TX_SKIP_SERVERS   space-separated servers to hide (default: "rk-daemon")
 #   TX_BAR_POS        layout of tx -s: left/right = narrow column (default),
 #                     top/bottom = wide row with folders
+#   TX_PREVIEW        preview in tx -s: on, off, or auto (default: shown in a
+#                     row, hidden in a column). ctrl-/ still toggles it.
 
 set -euo pipefail
 
@@ -188,6 +190,14 @@ bar_pos() {  # $1 = server
   case "$p" in left|right|top|bottom) printf '%s\n' "$p" ;; *) echo left ;; esac
 }
 
+# Preview in the bar: on, off, or auto (default: shown in a row, hidden in a
+# column). Set it with the tmux option  set -g @tx_sidebar_preview on
+bar_preview() {  # $1 = server
+  local p
+  p="$(tmux -L "$1" show -gqv @tx_sidebar_preview 2>/dev/null || true)"
+  case "$p" in on|off) printf '%s\n' "$p" ;; *) echo auto ;; esac
+}
+
 # split-window and join-pane flags for a position:
 # -h side by side, -v stacked, -b before (left or top), -f full height or width.
 bar_flags() {
@@ -206,20 +216,23 @@ bar_size() {  # $1 = server, $2 = position
 # Put the bar in the window your terminal shows. Returns 0 if it was already
 # there, 1 if it moved or was created (the caller then checks again).
 bar_place() {
-  local srv="$1" wid sb extra pos size
+  local srv="$1" wid sb extra pos preview shape size
   # Follow YOUR terminal (latest non-control client), not the session the hook
   # fired for: HexoKit changes windows in its own hidden sessions too.
   wid="$(tmux -L "$srv" list-clients -F '#{client_control_mode} #{client_activity} #{window_id}' \
     | awk '$1 == 0' | sort -k2 -n | tail -1 | awk '{ print $3 }')"
   [ -n "$wid" ] || return 0
   pos="$(bar_pos "$srv")"
+  preview="$(bar_preview "$srv")"
+  shape="$pos/$preview"
   sb=""
   for extra in $(bar_panes "$srv"); do
     if [ -z "$sb" ]; then sb="$extra"; else tmux -L "$srv" kill-pane -t "$extra"; fi
   done
-  # The pane option @tx_bar_pos records the position the bar was made for.
-  # After prefix B (or a config change) the old bar has the wrong shape: replace it.
-  if [ -n "$sb" ] && [ "$(tmux -L "$srv" display-message -p -t "$sb" '#{@tx_bar_pos}')" != "$pos" ]; then
+  # The pane option @tx_bar_shape records the position and preview setting the
+  # bar was made with. After prefix B (or a config change) the old bar is
+  # wrong: replace it.
+  if [ -n "$sb" ] && [ "$(tmux -L "$srv" display-message -p -t "$sb" '#{@tx_bar_shape}')" != "$shape" ]; then
     tmux -L "$srv" kill-pane -t "$sb"
     sb=""
   fi
@@ -230,9 +243,9 @@ bar_place() {
     tmux -L "$srv" join-pane "$(bar_flags "$pos")" -d -l "$size" -s "$sb" -t "$wid"
   else
     sb="$(tmux -L "$srv" split-window "$(bar_flags "$pos")" -d -l "$(bar_size "$srv" "$pos")" \
-      -t "$wid" -e "TX_BAR_POS=$pos" -P -F '#{pane_id}' "$SELF -s")"
+      -t "$wid" -e "TX_BAR_POS=$pos" -e "TX_PREVIEW=$preview" -P -F '#{pane_id}' "$SELF -s")"
     tmux -L "$srv" set-option -p -t "$sb" @tx_sidebar 1
-    tmux -L "$srv" set-option -p -t "$sb" @tx_bar_pos "$pos"
+    tmux -L "$srv" set-option -p -t "$sb" @tx_bar_shape "$shape"
   fi
   return 1
 }
@@ -297,19 +310,26 @@ bar_swap() {
 sidebar() {
   export TX_SIDEBAR=1
   # $row_opts is left unquoted on purpose: one fzf flag per word, or nothing.
-  local rc=0 header preview row_opts=''
+  local rc=0 header preview row_opts='' row=0
   case "${TX_BAR_POS:-left}" in
     top|bottom)
       # A row: full width but few lines. Full list with folders, a one-line
-      # header, no separator lines, preview on the right.
+      # header, no separator lines, preview on the right (as in the picker).
+      row=1
       header='! waiting  ● active  ○ idle     enter/double-click: go   ctrl-n: new window   ctrl-/: preview   ctrl-c: quit'
-      preview='right,50%,follow,border-left,hidden'
+      preview='right,45%,follow,border-left'
       row_opts='--info=inline-right --no-separator --footer-border=none' ;;
     *)
       export TX_COMPACT=1
       header='! waiting  ● active  ○ idle
 enter/double-click: go   ctrl-n: new window   ctrl-/: preview   ctrl-c: quit'
-      preview='down,40%,follow,border-top,hidden' ;;
+      preview='down,40%,follow,border-top' ;;
+  esac
+  # TX_PREVIEW: on, off, or auto (shown in a row, hidden in a column).
+  case "${TX_PREVIEW:-auto}" in
+    on) ;;
+    off) preview="$preview,hidden" ;;
+    *) [ "$row" = 1 ] || preview="$preview,hidden" ;;
   esac
   # shellcheck disable=SC2086
   list | fzf --ansi --delimiter="$TAB" --with-nth=3 --no-sort --layout=reverse \
