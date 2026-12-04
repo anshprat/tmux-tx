@@ -127,7 +127,7 @@ uninstall() {
     for h in session-window-changed client-session-changed client-attached client-detached; do
       tmux -L "$srv" set-hook -gu "$h[42]" 2>/dev/null || true
     done
-    tmux -L "$srv" unbind j \; unbind J \; unbind b \; unbind B \; unbind '\' \
+    tmux -L "$srv" unbind j \; unbind J \; unbind b \; unbind B \; unbind P \; unbind '\' \
       \; bind c new-window \; bind s choose-tree -Zs \; bind w choose-tree -Zw \; bind - delete-buffer \
       \; set -gu @tx_agent \; set -gu window-status-format \; set -gu window-status-current-format \
       \; set -gu status-left \; set -gu status-left-length \; set -gu @tx_sidebar_pos 2>/dev/null || true
