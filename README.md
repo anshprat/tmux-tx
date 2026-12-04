@@ -88,11 +88,13 @@ HexoKit, a file in `~/.config/hexokit/tmux.d/`; in plain tmux, `~/.tmux.conf`.
 set -g @tx_sidebar_pos top      # left (default), right, top or bottom
 set -g @tx_sidebar_width 46     # columns, for left or right
 set -g @tx_sidebar_height 12    # lines, for top or bottom
+set -g @tx_sidebar_preview auto # on, off, or auto: shown in a row, hidden in a column
 ```
 
-A row is full width, so it also shows the FOLDER column, and its preview
-opens on the right. For a terminal split outside tmux, run
-`TX_BAR_POS=top tx -s` to get the row layout.
+A row is full width, so it shows the same columns as the picker, with the
+preview on the right. `ctrl-/` in the bar still shows or hides the preview.
+For a terminal split outside tmux, run `TX_BAR_POS=top tx -s` to get the row
+layout; `TX_PREVIEW=on|off` sets its preview.
 
 ### Mouse
 
@@ -141,8 +143,9 @@ option works.
 - **Left bar.** One pane per server, marked with `@tx_sidebar=1`. tmux hooks run
   `tx --bar-follow` when you change window or session or attach, and
   `tx --bar-cleanup` when you detach. A lock stops the 3 hooks of one attach
-  from creating 3 bars. The pane option `@tx_bar_pos` records the position the
-  bar was made for. When it differs from `@tx_sidebar_pos` (after `prefix B`),
+  from creating 3 bars. The pane option `@tx_bar_shape` records the position
+  and preview setting the bar was made with. When it differs from
+  `@tx_sidebar_pos` and `@tx_sidebar_preview` (after `prefix B` or a config change),
   `--bar-follow` replaces the bar with one of the new shape.
 
 ## Restore after a crash or reboot
