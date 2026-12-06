@@ -65,9 +65,20 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | Type | Filter by server, session, window name or folder |
 | `Enter` | Go to the selected window |
 | `ctrl-n` | Create a new window in the selected window's session and folder, then go to it |
+| `ctrl-j` | Move the selected window's pane into your window, as a side-by-side split |
 | `ctrl-/` | Move the preview: side, bottom, hidden |
 | `ctrl-r` | Reload the list |
 | `Esc` | Close the picker |
+
+About `ctrl-j` (tmux `join-pane`):
+
+- It moves the active pane of the selected window. Its program keeps running.
+  tmux cannot show one pane in two places, so the pane leaves its old window.
+  A window with no panes left closes; a session with no windows left ends.
+- It works only for a window on the server you are on: tmux cannot move a
+  pane to another server.
+- It splits your pane, not the tx bar.
+- To move the pane back to its own window: click it, then press `prefix !`.
 
 ### In the left bar (`prefix b`, or `tx -s` in a terminal split)
 
