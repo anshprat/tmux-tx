@@ -65,12 +65,13 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | Type | Filter by server, session, window name or folder |
 | `Enter` | Go to the selected window |
 | `ctrl-n` | Create a new window in the selected window's session and folder, then go to it |
-| `ctrl-j` | Move the selected window's pane into your window, as a side-by-side split |
+| `ctrl-v` | Move the selected window's pane into your window, side by side (Vim's "vertical split") |
+| `ctrl-x` | Move the selected window's pane into your window, stacked (Vim's "horizontal split") |
 | `ctrl-/` | Move the preview: side, bottom, hidden |
 | `ctrl-r` | Reload the list |
 | `Esc` | Close the picker |
 
-About `ctrl-j` (tmux `join-pane`):
+About `ctrl-v` and `ctrl-x` (tmux `join-pane -h` and `-v`; the same keys as fzf.vim and Telescope):
 
 - It moves the active pane of the selected window. Its program keeps running.
   tmux cannot show one pane in two places, so the pane leaves its old window.
