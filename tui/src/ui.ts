@@ -21,6 +21,7 @@ import {
   widthOf,
 } from "tui"
 import { parseAnsi, type Span } from "./ansi.ts"
+import { type PaneBox, place } from "./layout.ts"
 import { mix, theme } from "./theme.ts"
 import type { Snapshot, Tmux, Win } from "./tmux.ts"
 
@@ -70,6 +71,15 @@ const STATUS_MS = 6000
 const ERROR_MS = 10000
 
 // --- State ------------------------------------------------------------------
+
+/** The selected window as it looks now: every pane with its lines. */
+interface PreviewPane extends PaneBox {
+  lines: Span[][]
+}
+
+function noPreview(key = "") {
+  return { key, width: 0, height: 0, zoomed: false, panes: [] as PreviewPane[] }
+}
 
 type Action =
   | "go"
@@ -171,7 +181,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
     selected: "", // a row key: "w:<server>:<window id>" or "s:<server>:<session id>"
     collapsed: new Set<string>(),
     scroll: 0,
-    preview: { key: "", lines: [] as Span[][] },
+    preview: noPreview(),
     status: { text: "", error: false, at: 0 },
     menu: null as Menu | null,
     dialog: null as DialogState | null,
@@ -214,7 +224,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
   }
 
   function windowByKey(key: string): Win | undefined {
-    const [, server, id] = key.split(":")
+    const [, server = "", id = ""] = key.split(":")
     return state.snap.windows.find((w) => w.server === server && w.id === id)
   }
 
@@ -281,7 +291,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
     if (win && win.server !== state.server) state.server = win.server
     if (key !== state.selected) {
       state.selected = key
-      state.preview = { key: "", lines: [] }
+      state.preview = noPreview()
       void refreshPreview()
     }
     redraw()
@@ -301,7 +311,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       const here = snap.client ? snap.windows.find((w) => w.server === snap.client?.server && w.id === snap.client.windowId) : undefined
       const first = here ?? snap.windows.find((w) => w.server === state.server)
       state.selected = first ? winKey(first) : ""
-      state.preview = { key: "", lines: [] }
+      state.preview = noPreview()
     }
     redraw()
   }
@@ -309,16 +319,24 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
   async function refreshPreview() {
     const target = selectedTarget()
     if (target?.kind !== "window") {
-      state.preview = { key: state.selected, lines: [] }
+      state.preview = noPreview(state.selected)
       return
     }
     const key = state.selected
-    const raw = await tmux.capture(target.win.server, target.win.id)
+    const shot = await tmux.capture(target.win.server, target.win.id)
     if (state.selected !== key) return
-    const lines = parseAnsi(raw)
-    // A shell often leaves blank rows under its prompt: show the bottom of the content.
-    while (lines.length && lines[lines.length - 1]?.every((s) => s.text.trim() === "")) lines.pop()
-    state.preview = { key, lines }
+    if (!shot) {
+      state.preview = noPreview(key)
+      redraw()
+      return
+    }
+    const panes = shot.panes.map((p) => {
+      const lines = parseAnsi(p.text)
+      // A shell often leaves blank rows under its prompt: show the bottom of the content.
+      while (lines.length && lines[lines.length - 1]?.every((s) => s.text.trim() === "")) lines.pop()
+      return { x: p.x, y: p.y, width: p.width, height: p.height, active: p.active, lines }
+    })
+    state.preview = { key, width: shot.width, height: shot.height, zoomed: shot.zoomed, panes }
     redraw()
   }
 
@@ -660,7 +678,8 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       x = text(frame, x, r.y, w.name, style(frame, { fg: C.white, bg: C.main, bold: true }), head)
       text(frame, x + 2, r.y, `${w.session}:${w.index} · ${w.server}`, style(frame, { fg: C.muted, bg: C.main }), head)
       const agent = w.agent ? `${GLYPH[w.agent]} ${w.agent}${w.agent === "waiting" && w.since ? ` ${ago(w.since)}` : ""}` : ""
-      const sub = [tilde(w.path), `${w.panes} pane${w.panes === 1 ? "" : "s"}`, isHere(w) ? "your terminal is here" : ""].filter(Boolean).join(" · ")
+      const zoomed = state.preview.key === state.selected && state.preview.zoomed ? ", zoomed" : ""
+      const sub = [tilde(w.path), `${w.panes} pane${w.panes === 1 ? "" : "s"}${zoomed}`, isHere(w) ? "your terminal is here" : ""].filter(Boolean).join(" · ")
       const after = text(frame, pad.x, r.y + 1, truncate(sub, pad.columns), style(frame, { fg: C.muted, bg: C.main }), head.columns ? { ...head, y: r.y + 1 } : head)
       if (agent) text(frame, after + 2, r.y + 1, agent, style(frame, { fg: GLYPH_COLOR[w.agent], bg: C.main, bold: true }), { ...head, y: r.y + 1 })
       button(frame, r.x + r.columns - 2 - 6, r.y, " ⋯ ", C.line, () => openMenu(windowMenu(w, r.x + r.columns - 34, r.y + 1)))
@@ -675,19 +694,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
     const composerH = target.kind === "window" ? 3 : 0
     const body = { x: pad.x, y: r.y + 3, columns: pad.columns, rows: Math.max(0, r.rows - 3 - composerH - 1) }
     if (target.kind === "window") {
-      const lines = state.preview.key === state.selected ? state.preview.lines : []
-      const shown = lines.slice(Math.max(0, lines.length - body.rows))
-      shown.forEach((spans, i) => {
-        let cx = body.x
-        for (const s of spans) {
-          const st: StyleInput = { ...s.style }
-          if (st.bg === undefined || st.bg === "default") st.bg = C.main
-          if (st.fg === undefined || st.fg === "default") st.fg = C.text
-          cx = text(frame, cx, body.y + i, s.text, style(frame, st), body)
-          if (cx >= body.x + body.columns) break
-        }
-      })
-      if (!lines.length) text(frame, body.x, body.y, "…", style(frame, { fg: C.faint, bg: C.main }), body)
+      drawPreview(frame, state.preview.key === state.selected ? state.preview : noPreview(), body)
       drawComposer(frame, target.win, { x: pad.x, y: r.y + r.rows - composerH, columns: pad.columns, rows: composerH })
     } else if (target.kind === "session") {
       const wins = state.snap.windows.filter((w) => w.server === target.server && w.sessionId === target.sessionId)
@@ -699,6 +706,29 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
         hits.push({ rect: line, left: () => clickRow(winKey(w)), right: (mx, my) => openMenu(windowMenu(w, mx, my)) })
       })
     }
+  }
+
+  /** Every pane of the window in its place, scaled to fit, with tmux-style borders. */
+  function drawPreview(frame: Frame, pv: ReturnType<typeof noPreview>, body: Rect) {
+    const { panes, borders } = place(pv.panes, pv.width, pv.height, body.columns, body.rows)
+    for (const b of borders) {
+      text(frame, body.x + b.x, body.y + b.y, b.ch, style(frame, { fg: b.active ? C.success : C.line, bg: C.main }), body)
+    }
+    for (const { pane, x, y, columns, rows } of panes) {
+      if (columns <= 0 || rows <= 0) continue
+      const box = { x: body.x + x, y: body.y + y, columns, rows }
+      pane.lines.slice(Math.max(0, pane.lines.length - rows)).forEach((spans, i) => {
+        let cx = box.x
+        for (const s of spans) {
+          const st: StyleInput = { ...s.style }
+          if (st.bg === undefined || st.bg === "default") st.bg = C.main
+          if (st.fg === undefined || st.fg === "default") st.fg = C.text
+          cx = text(frame, cx, box.y + i, s.text, style(frame, st), box)
+          if (cx >= box.x + box.columns) break
+        }
+      })
+    }
+    if (!pv.panes.some((p) => p.lines.length)) text(frame, body.x, body.y, "…", style(frame, { fg: C.faint, bg: C.main }), body)
   }
 
   function drawComposer(frame: Frame, win: Win, r: Rect) {

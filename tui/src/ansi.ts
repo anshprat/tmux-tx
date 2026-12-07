@@ -102,7 +102,7 @@ function applySgr(current: StyleInput, params: string): StyleInput {
 
 /** [5, n] is a palette color; [2, r, g, b] or [2, space, r, g, b] is RGB. */
 function extendedColor(values: number[]): Color | null {
-  const [mode] = values
+  const mode = values[0] ?? -1
   if (mode === 5) return Math.max(0, values[1] ?? 0)
   if (mode === 2) {
     const rgb = values.length >= 5 ? values.slice(2, 5) : values.slice(1, 4)

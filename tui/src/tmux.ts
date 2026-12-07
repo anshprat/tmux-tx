@@ -32,6 +32,25 @@ export interface Client {
   path: string // folder of the client's active pane
 }
 
+/** A pane of a window, for the preview. Cells are relative to the window, tx bars left out. */
+export interface PaneShot {
+  id: string
+  x: number
+  y: number
+  width: number
+  height: number
+  active: boolean
+  text: string // capture-pane -e output
+}
+
+/** What a window looks like now: every pane in its place. */
+export interface Shot {
+  width: number
+  height: number
+  zoomed: boolean
+  panes: PaneShot[]
+}
+
 export interface Snapshot {
   servers: string[]
   windows: Win[]
@@ -41,7 +60,7 @@ export interface Snapshot {
 /** What the app needs from tmux. Tests pass a fake. */
 export interface Tmux {
   snapshot(): Promise<Snapshot>
-  capture(server: string, windowId: string): Promise<string>
+  capture(server: string, windowId: string): Promise<Shot | null>
   /** Each action returns an error message for the status line, or null. */
   jump(server: string, windowId: string): Promise<string | null>
   renameWindow(server: string, windowId: string, name: string): Promise<string | null>
@@ -226,8 +245,40 @@ export function createTmux(env: Record<string, string | undefined> = process.env
   return {
     snapshot,
     async capture(server, windowId) {
-      const r = await tmux(server, "capture-pane", "-e", "-p", "-t", windowId)
-      return r.ok ? r.out : ""
+      const fmt = ["#{pane_id}", "#{pane_left}", "#{pane_top}", "#{pane_width}", "#{pane_height}", "#{pane_active}", "#{window_zoomed_flag}", "#{@tx_sidebar}"]
+      const r = await tmux(server, "list-panes", "-t", windowId, "-F", fmt.join(TAB))
+      if (!r.ok) return null
+      const all = r.out
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const [id = "", left = "", top = "", width = "", height = "", active = "", zoomed = "", bar = ""] = line.split(TAB)
+          const n = (v: string) => Number(v) || 0
+          return { id, x: n(left), y: n(top), width: n(width), height: n(height), active: active === "1", zoomed: zoomed === "1", bar: bar === "1" }
+        })
+      const zoomed = all.some((p) => p.zoomed)
+      // A zoomed window shows only its active pane. tx bars are left out: txui has its own list.
+      let panes = zoomed ? all.filter((p) => p.active) : all.filter((p) => !p.bar)
+      if (!panes.length) panes = all
+      const x0 = Math.min(...panes.map((p) => p.x))
+      const y0 = Math.min(...panes.map((p) => p.y))
+      const width = Math.max(...panes.map((p) => p.x + p.width)) - x0
+      const height = Math.max(...panes.map((p) => p.y + p.height)) - y0
+      const texts = await Promise.all(panes.map((p) => tmux(server, "capture-pane", "-e", "-p", "-t", p.id)))
+      return {
+        width,
+        height,
+        zoomed,
+        panes: panes.map((p, i) => ({
+          id: p.id,
+          x: zoomed ? 0 : p.x - x0,
+          y: zoomed ? 0 : p.y - y0,
+          width: p.width,
+          height: p.height,
+          active: p.active,
+          text: texts[i]?.ok ? texts[i].out : "",
+        })),
+      }
     },
     jump,
     async renameWindow(server, windowId, name) {
@@ -285,11 +336,12 @@ export function createTmux(env: Record<string, string | undefined> = process.env
       }
       // Every pane of the window, first to last, except a tx bar.
       const theirs = await tmux(server, "list-panes", "-t", windowId, "-F", "#{@tx_sidebar} #{pane_id}")
-      const panes = theirs.out
-        .split("\n")
-        .map((line) => line.split(" "))
-        .filter(([bar, id]) => bar !== "1" && id)
-        .map(([, id]) => id ?? "")
+      // Defaults, not holes: the native build (scriptc) checks the types at run time.
+      const panes: string[] = []
+      for (const line of theirs.out.split("\n")) {
+        const [bar = "", id = ""] = line.split(" ")
+        if (bar !== "1" && id) panes.push(id)
+      }
       if (!panes.length) return fail(theirs) ?? "that window has no panes to join"
       // -d keeps your pane active, so the next join lands next to it too. The
       // window's own panes stay together: the first one beside (or under) your

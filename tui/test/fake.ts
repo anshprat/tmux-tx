@@ -26,7 +26,23 @@ export function fakeTmux(windows: Win[], client: Snapshot["client"] = null) {
   }
   const tmux: Tmux = {
     snapshot: async () => snap(),
-    capture: async (_s, id) => `\x1b[32m$\x1b[0m echo ${id}\n${id}\n\n\n`,
+    capture: async (s, id) => {
+      const w = windows.find((x) => x.server === s && x.id === id)
+      if (!w) return null
+      const text = (n: number) => `\x1b[32m$\x1b[0m echo ${id}${n ? ` pane ${n}` : ""}\n${id}\n\n\n`
+      // Two panes side by side for a window with panes: 2, like tmux's split-window -h.
+      if (w.panes === 2)
+        return {
+          width: 81,
+          height: 24,
+          zoomed: false,
+          panes: [
+            { id: "%1", x: 0, y: 0, width: 40, height: 24, active: true, text: text(1) },
+            { id: "%2", x: 41, y: 0, width: 40, height: 24, active: false, text: text(2) },
+          ],
+        }
+      return { width: 80, height: 24, zoomed: false, panes: [{ id: "%1", x: 0, y: 0, width: 80, height: 24, active: true, text: text(0) }] }
+    },
     jump: (s, id) => did(`jump ${s} ${id}`),
     renameWindow: async (s, id, name) => {
       const w = windows.find((x) => x.server === s && x.id === id)

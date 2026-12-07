@@ -55,6 +55,14 @@ test("click selects; a quick second click goes there", async () => {
   assert.equal(t.went(), 1)
 })
 
+test("a split window shows every pane in its place", async () => {
+  const t = await setup()
+  const p = t.at("mg-obs") // two panes side by side in the fake
+  t.app.click(p.x, p.y)
+  await t.settle()
+  assert.match(t.screen(), /\$ echo @experiments-personal-6[^\n]*│\$ echo @experiments-personal-6/)
+})
+
 test("right-click opens the window menu; Rename… renames", async () => {
   const t = await setup()
   const p = t.at("mg-obs")
