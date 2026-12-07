@@ -70,8 +70,8 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | Type | Filter by server, session, window name or folder |
 | `Enter` | Go to the selected window |
 | `ctrl-n` | Create a new window in the selected window's session and folder, then go to it |
-| `ctrl-v` | Move the selected window's pane into your window, side by side (Vim's "vertical split") |
-| `ctrl-x` | Move the selected window's pane into your window, stacked (Vim's "horizontal split") |
+| `ctrl-v` | Move the selected window's panes into your window, side by side (Vim's "vertical split") |
+| `ctrl-x` | Move the selected window's panes into your window, stacked (Vim's "horizontal split") |
 | `ctrl-t` | Move the selected window into your session, next to your window, then go to it (Vim's "tab": a tmux window is a tab) |
 | `ctrl-/` | Move the preview: side, bottom, hidden |
 | `ctrl-r` | Reload the list |
@@ -79,13 +79,16 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 
 About `ctrl-v` and `ctrl-x` (tmux `join-pane -h` and `-v`; the same keys as fzf.vim and Telescope):
 
-- It moves the active pane of the selected window. Its program keeps running.
-  tmux cannot show one pane in two places, so the pane leaves its old window.
-  A window with no panes left closes; a session with no windows left ends.
+- It moves every pane of the selected window (not a tx bar). The programs keep
+  running. tmux cannot show one pane in two places, so the panes leave their
+  old window, and that window closes. A session with no windows left ends.
+- The window's panes stay together: with `ctrl-v` they go to the right of
+  your pane, with `ctrl-x` under it.
+- Your pane stays active, so the next `ctrl-v` or `ctrl-x` also splits your pane.
 - It works only for a window on the server you are on: tmux cannot move a
   pane to another server.
 - It splits your pane, not the tx bar.
-- To move the pane back to its own window: click it, then press `prefix !`.
+- To move a pane back to its own window: click it, then press `prefix !`.
 
 About `ctrl-t` (tmux `move-window`):
 

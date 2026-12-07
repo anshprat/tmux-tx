@@ -259,3 +259,17 @@ test("rail: wide terminals show server names; a saved choice wins", async () => 
   assert.match(small.screen(), / no {2}noon/)
   assert.ok(small.app.screen().every((line) => line.length <= 80))
 })
+
+test("window menu marks join and move for a window on another server", async () => {
+  const t = await setup()
+  const same = t.at("mg-obs")
+  t.rightClick(same.x, same.y)
+  await t.settle()
+  assert.doesNotMatch(t.screen(), /other server/)
+  t.app.press("escape")
+  await t.settle()
+  const far = t.at("multiplayer")
+  t.rightClick(far.x, far.y)
+  await t.settle()
+  assert.equal(t.screen().match(/other server/g)?.length, 3, t.screen())
+})

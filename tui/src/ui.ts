@@ -66,6 +66,8 @@ const GLYPH_COLOR = { waiting: C.waiting, active: C.active, idle: C.idle, "": C.
 
 const DOUBLE_CLICK_MS = 400
 const STATUS_MS = 6000
+/** Errors stay longer, and take the whole status line. */
+const ERROR_MS = 10000
 
 // --- State ------------------------------------------------------------------
 
@@ -90,6 +92,8 @@ interface MenuItem {
   keys: string
   action: Action
   danger?: boolean
+  /** Why the item cannot work here; it is drawn dim, and choosing it explains why. */
+  off?: string
 }
 
 interface Menu {
@@ -415,6 +419,9 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
   }
 
   function windowMenu(win: Win, x: number, y: number): Menu {
+    // tmux joins and moves panes only inside one server.
+    const mine = state.snap.client?.server
+    const off = mine && mine !== win.server ? "other server" : undefined
     return {
       x,
       y,
@@ -426,9 +433,9 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
         { label: "Send a message", keys: "i", action: "message" },
         { label: "Rename…", keys: "F2", action: "rename" },
         { label: "New window next to it", keys: "^n", action: "newWindow" },
-        { label: "Join my window: side by side", keys: "^v", action: "joinH" },
-        { label: "Join my window: stacked", keys: "^x", action: "joinV" },
-        { label: "Move into my session", keys: "^t", action: "move" },
+        { label: "Join my window: side by side", keys: "^v", action: "joinH", off },
+        { label: "Join my window: stacked", keys: "^x", action: "joinV", off },
+        { label: "Move into my session", keys: "^t", action: "move", off },
         { label: "Close window…", keys: "^w", action: "closeWindow", danger: true },
       ],
     }
@@ -737,13 +744,15 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
 
   function drawStatus(frame: Frame, r: Rect) {
     fill(frame, r, C.rail)
-    const fresh = state.status.text && now() - state.status.at < STATUS_MS
+    const fresh = state.status.text && now() - state.status.at < (state.status.error ? ERROR_MS : STATUS_MS)
     const hint = state.composing
       ? "↵ send   esc stop typing"
       : "↵ go   ^k jump   i message   F2 rename   ^n new   ^v/^x join   ^t move   right-click menu   ? help   q quit"
     const left = fresh ? state.status.text : ""
     let x = r.x + 1
-    if (left) x = text(frame, x, r.y, truncate(left, Math.floor(r.columns / 2)), style(frame, { fg: state.status.error ? C.dangerText : C.success, bg: C.rail, bold: true }), r) + 3
+    const error = Boolean(left) && state.status.error
+    if (left) x = text(frame, x, r.y, truncate(left, error ? r.columns - 2 : Math.floor(r.columns / 2)), style(frame, { fg: error ? C.dangerText : C.success, bg: C.rail, bold: true }), r) + 3
+    if (error) return
     const room = r.x + r.columns - 1 - x
     if (room > 10) {
       const h = truncate(hint, room)
@@ -754,7 +763,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
   function drawMenu(frame: Frame) {
     const m = state.menu
     if (!m) return
-    const width = Math.max(widthOf(m.title) + 4, ...m.items.map((i) => widthOf(i.label) + widthOf(i.keys) + 6))
+    const width = Math.max(widthOf(m.title) + 4, ...m.items.map((i) => widthOf(i.label) + widthOf(i.off ?? i.keys) + 6))
     const height = m.items.length + 2
     const x = Math.max(0, Math.min(m.x, frame.rect.columns - width))
     const y = Math.max(0, Math.min(m.y, frame.rect.rows - height))
@@ -780,8 +789,10 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       const on = i === m.index
       const bg = on ? (item.danger ? C.danger : C.accent) : C.raised
       fill(frame, line, bg)
-      text(frame, line.x + 1, line.y, item.label, style(frame, { fg: on ? (item.danger ? C.white : C.accentText) : item.danger ? C.dangerText : C.text, bg }), line)
-      text(frame, line.x + line.columns - 1 - widthOf(item.keys), line.y, item.keys, style(frame, { fg: on ? C.white : C.faint, bg }), line)
+      const fg = on ? (item.danger ? C.white : C.accentText) : item.off ? C.faint : item.danger ? C.dangerText : C.text
+      text(frame, line.x + 1, line.y, item.label, style(frame, { fg, bg }), line)
+      const keys = item.off ?? item.keys
+      text(frame, line.x + line.columns - 1 - widthOf(keys), line.y, keys, style(frame, { fg: on ? C.white : C.faint, bg, italic: Boolean(item.off) }), line)
       hits.push({ rect: line, left: () => run(item.action, m.target), right: () => run(item.action, m.target) })
     })
   }

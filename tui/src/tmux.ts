@@ -218,7 +218,8 @@ export function createTmux(env: Record<string, string | undefined> = process.env
   async function here(server: string): Promise<Client | string> {
     const c = await client()
     if (!c) return "no tmux terminal is attached"
-    if (c.server !== server) return `you are on server ${c.server}: tmux moves windows and panes only inside one server`
+    if (c.server !== server)
+      return `that window is on server ${server}, your terminal on ${c.server}: tmux joins and moves only inside one server. Enter goes there`
     return c
   }
 
@@ -273,16 +274,34 @@ export function createTmux(env: Record<string, string | undefined> = process.env
       const c = await here(server)
       if (typeof c === "string") return c
       if (c.windowId === windowId) return "that is the window you are in"
-      // Split your pane, not the tx bar: active pane first, else the first non-bar pane.
-      const panes = await tmux(server, "list-panes", "-t", c.windowId, "-F", "#{pane_active}#{@tx_sidebar} #{pane_id}")
+      // Your pane, not the tx bar: "1" = active pane, "11" = active bar, "0" = other pane.
+      const mine = await tmux(server, "list-panes", "-t", c.windowId, "-F", "#{pane_active}#{@tx_sidebar} #{pane_id}")
       let active = ""
       let first = ""
-      for (const line of panes.out.split("\n")) {
+      for (const line of mine.out.split("\n")) {
         const [flag, id = ""] = line.split(" ")
         if (flag === "1") active = id
         if (flag === "0" && !first) first = id
       }
-      return fail(await tmux(server, "join-pane", split, "-s", windowId, "-t", active || first || c.windowId))
+      // Every pane of the window, first to last, except a tx bar.
+      const theirs = await tmux(server, "list-panes", "-t", windowId, "-F", "#{@tx_sidebar} #{pane_id}")
+      const panes = theirs.out
+        .split("\n")
+        .map((line) => line.split(" "))
+        .filter(([bar, id]) => bar !== "1" && id)
+        .map(([, id]) => id ?? "")
+      if (!panes.length) return fail(theirs) ?? "that window has no panes to join"
+      // -d keeps your pane active, so the next join lands next to it too. The
+      // window's own panes stay together: the first one beside (or under) your
+      // pane, the others under (or beside) the one before.
+      const other = split === "-h" ? "-v" : "-h"
+      let to = active || first || c.windowId
+      for (const [i, pane] of panes.entries()) {
+        const err = fail(await tmux(server, "join-pane", "-d", i === 0 ? split : other, "-s", pane, "-t", to))
+        if (err) return i === 0 ? err : `joined ${i} of ${panes.length} panes, then: ${err}`
+        to = pane
+      }
+      return null
     },
     async move(server, windowId) {
       const c = await here(server)

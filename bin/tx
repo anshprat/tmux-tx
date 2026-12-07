@@ -142,7 +142,21 @@ join_window() {
   # "0" = other pane. Take the active pane, else the first pane that is not the bar.
   dst="$(tmux list-panes -t "$here" -F '#{pane_active}#{@tx_sidebar} #{pane_id}' \
     | awk '$1 == "1" { a = $2 } $1 == "0" && !f { f = $2 } END { print (a ? a : f) }')"
-  if ! out="$(tmux join-pane "$dir" -s "$wid" -t "$dst" 2>&1)"; then say "$out"; fi
+  # Every pane of the window, first to last, except a tx bar. -d keeps your
+  # pane active, so the next join lands next to it too. The window's own panes
+  # stay together: the first one beside (or under) your pane, the others under
+  # (or beside) the one before.
+  local other=-v p n=0 total panes
+  [ "$dir" = -v ] && other=-h
+  panes="$(tmux list-panes -t "$wid" -F '#{@tx_sidebar} #{pane_id}' | awk '$1 != "1" { print $NF }')"
+  total="$(printf '%s\n' "$panes" | grep -c .)"
+  for p in $panes; do
+    if ! out="$(tmux join-pane -d "$([ "$n" = 0 ] && echo "$dir" || echo "$other")" -s "$p" -t "$dst" 2>&1)"; then
+      if [ "$n" = 0 ]; then say "$out"; else say "joined $n of $total panes, then: $out"; fi
+      return 0
+    fi
+    dst="$p"; n=$((n + 1))
+  done
 }
 
 # ctrl-t in the picker: move window <window_id> into the session your terminal
