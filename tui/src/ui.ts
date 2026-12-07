@@ -21,28 +21,45 @@ import {
   widthOf,
 } from "tui"
 import { parseAnsi, type Span } from "./ansi.ts"
+import { mix, theme } from "./theme.ts"
 import type { Snapshot, Tmux, Win } from "./tmux.ts"
 
 // --- Look -------------------------------------------------------------------
 
+// Colors: Slack's "Raspberry Beret" theme in dark mode (see theme.ts).
 const C = {
-  rail: "#100e14",
-  side: "#19171d",
-  main: "#1a1d21",
-  raised: "#222529",
-  line: "#2c2d30",
-  text: "#d1d2d3",
-  muted: "#8b8d91",
-  faint: "#5d6066",
-  white: "#ffffff",
-  accent: "#1164a3",
-  hover: "#2a2730",
-  waiting: "#e8a33d",
-  active: "#2bac76",
-  idle: "#6b6f76",
-  danger: "#e01e5a",
-  here: "#4aa3df",
+  rail: theme.railBottom,
+  tile: theme.tile,
+  side: theme.sideTop,
+  sideField: theme.sideField,
+  sideBright: theme.sideBright,
+  sideText: theme.sideText,
+  sideFaint: theme.sideFaint,
+  main: theme.main,
+  raised: theme.raised,
+  line: theme.line,
+  text: theme.text,
+  muted: theme.muted,
+  faint: theme.faint,
+  white: theme.bright,
+  accent: theme.selected,
+  accentText: theme.selectedText,
+  badge: theme.badge,
+  badgeText: theme.badgeText,
+  // An agent waiting on you is Slack's mention; a working agent is Slack's active presence.
+  waiting: theme.badge,
+  active: theme.presence,
+  idle: theme.faint,
+  success: theme.green,
+  danger: theme.danger,
+  dangerText: theme.dangerText,
+  here: theme.link,
 } as const
+
+/** Row y of a gradient that runs from color top (row r.y) to color bottom (the last row). */
+function gradient(top: string, bottom: string, r: Rect, y: number) {
+  return mix(top, bottom, r.rows > 1 ? (y - r.y) / (r.rows - 1) : 0)
+}
 
 const GLYPH = { waiting: "!", active: "●", idle: "○", "": " " } as const
 const GLYPH_COLOR = { waiting: C.waiting, active: C.active, idle: C.idle, "": C.faint } as const
@@ -493,11 +510,11 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
   }
 
   function drawRail(frame: Frame, r: Rect) {
-    fill(frame, r, C.rail)
+    const bgAt = (y: number) => gradient(theme.railTop, theme.railBottom, r, y)
+    for (let y = r.y; y < r.y + r.rows; y++) fill(frame, { ...r, y, rows: 1 }, bgAt(y))
     const wide = r.columns > RAIL_NARROW
-    const faint = style(frame, { fg: C.faint, bg: C.rail })
     // Top row: the button that shows or hides the server names.
-    text(frame, r.x + 2, r.y, wide ? "«  Servers" : "»", faint, r)
+    text(frame, r.x + 2, r.y, wide ? "«  Servers" : "»", style(frame, { fg: C.sideFaint, bg: bgAt(r.y) }), r)
     hits.push({ rect: { x: r.x, y: r.y, columns: r.columns, rows: 1 }, left: toggleRail })
     let y = r.y + 2
     const labels = railLabels(state.snap.servers)
@@ -506,14 +523,15 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       if (y + 1 >= r.y + r.rows - 2) break
       const selected = server === state.server
       const tile = ` ${(labels.get(server) ?? "").padEnd(2)} `
-      if (selected) text(frame, r.x, y, "▌", style(frame, { fg: C.white, bg: C.rail }))
-      text(frame, r.x + 1, y, tile, style(frame, { fg: C.white, bg: selected ? C.accent : C.line, bold: selected }))
+      const bg = bgAt(y)
+      if (selected) text(frame, r.x, y, "▌", style(frame, { fg: C.sideBright, bg }))
+      text(frame, r.x + 1, y, tile, style(frame, { fg: selected ? C.accentText : C.sideBright, bg: selected ? C.accent : C.tile, bold: selected }))
       if (wide) {
         const name = truncate(server, nameW)
-        text(frame, r.x + RAIL_NARROW, y, name, style(frame, { fg: selected ? C.white : C.muted, bg: C.rail, bold: selected }), r)
+        text(frame, r.x + RAIL_NARROW, y, name, style(frame, { fg: selected ? C.sideBright : C.sideText, bg, bold: selected }), r)
       }
       const waits = state.snap.windows.some((w) => w.server === server && w.agent === "waiting")
-      if (waits) text(frame, wide ? r.x + r.columns - 2 : r.x + 5, y, "!", style(frame, { fg: C.waiting, bg: C.rail, bold: true }))
+      if (waits) text(frame, wide ? r.x + r.columns - 2 : r.x + 5, y, "!", style(frame, { fg: C.badgeText, bg: C.badge, bold: true }))
       const tileRect = { x: r.x, y, columns: r.columns, rows: 1 }
       hits.push({
         rect: tileRect,
@@ -527,13 +545,14 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       y += 2
     }
     const plusY = r.y + r.rows - 2
-    text(frame, r.x + 1, plusY, " +  ", style(frame, { fg: C.muted, bg: C.line }))
-    if (wide) text(frame, r.x + RAIL_NARROW, plusY, truncate("New server", nameW), style(frame, { fg: C.muted, bg: C.rail }), r)
+    text(frame, r.x + 1, plusY, " +  ", style(frame, { fg: C.sideText, bg: C.tile }))
+    if (wide) text(frame, r.x + RAIL_NARROW, plusY, truncate("New server", nameW), style(frame, { fg: C.sideText, bg: bgAt(plusY) }), r)
     hits.push({ rect: { x: r.x, y: plusY, columns: r.columns, rows: 1 }, left: () => run("newServer", { kind: "server", server: "" }) })
   }
 
   function drawSidebar(frame: Frame, r: Rect) {
-    fill(frame, r, C.side)
+    const bgAt = (y: number) => gradient(theme.sideTop, theme.sideBottom, r, y)
+    for (let y = r.y; y < r.y + r.rows; y++) fill(frame, { ...r, y, rows: 1 }, bgAt(y))
     const all = rows()
     // Keep the selected row in view.
     const selIndex = all.findIndex((row) => "key" in row && (row.key === state.selected || row.key === `a:${state.selected.slice(2)}`))
@@ -556,21 +575,21 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       const y = r.y + i
       const line = { x: r.x, y, columns: r.columns, rows: 1 }
       const selected = "key" in row && (row.key === state.selected || (row.kind === "waiting" && state.selected === `w:${row.key.slice(2)}`))
-      const bg = selected ? C.accent : C.side
+      const bg = selected ? C.accent : bgAt(y)
       if (selected) fill(frame, line, C.accent)
       const at = (x: number, s: string, st: StyleInput) => text(frame, r.x + x, y, s, style(frame, { bg, ...st }), line)
       switch (row.kind) {
         case "header": {
-          at(1, truncate(state.server || "no tmux server", inner - 2), { fg: C.white, bold: true })
-          at(r.columns - 2, "⌄", { fg: C.muted })
+          at(1, truncate(state.server || "no tmux server", inner - 2), { fg: C.sideBright, bold: true })
+          at(r.columns - 2, "⌄", { fg: C.sideText })
           hits.push({ rect: line, left: () => openMenu(serverMenu(state.server, r.x + 1, y + 1)), right: (x, yy) => openMenu(serverMenu(state.server, x, yy)) })
           break
         }
         case "jump": {
           const box = { x: r.x + 1, y, columns: r.columns - 2, rows: 1 }
-          fill(frame, box, C.raised)
-          text(frame, box.x + 1, y, "⌕ Jump to…", style(frame, { fg: C.muted, bg: C.raised }), box)
-          text(frame, box.x + box.columns - 4, y, "^k", style(frame, { fg: C.faint, bg: C.raised }), box)
+          fill(frame, box, C.sideField)
+          text(frame, box.x + 1, y, "⌕ Jump to…", style(frame, { fg: C.sideText, bg: C.sideField }), box)
+          text(frame, box.x + box.columns - 4, y, "^k", style(frame, { fg: C.sideFaint, bg: C.sideField }), box)
           hits.push({ rect: box, left: () => openSwitcher() })
           break
         }
@@ -579,20 +598,20 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
           break
         case "waiting": {
           const w = row.win
-          at(1, "!", { fg: selected ? C.white : C.waiting, bold: true })
+          at(1, "!", { fg: selected ? C.accentText : C.waiting, bold: true })
           const where = `${w.server}·${w.session}`
           const name = truncate(w.name, Math.max(4, inner - widthOf(where) - 4))
-          at(3, name, { fg: selected ? C.white : C.text, bold: true })
-          at(r.columns - 1 - widthOf(truncate(where, inner - widthOf(name) - 4)), truncate(where, inner - widthOf(name) - 4), { fg: selected ? C.white : C.faint })
+          at(3, name, { fg: selected ? C.accentText : C.sideText, bold: true })
+          at(r.columns - 1 - widthOf(truncate(where, inner - widthOf(name) - 4)), truncate(where, inner - widthOf(name) - 4), { fg: selected ? C.accentText : C.sideFaint })
           hits.push({ rect: line, left: () => clickRow(row.key), double: undefined, right: (x, yy) => openMenu(windowMenu(w, x, yy)) })
           break
         }
         case "session": {
-          at(1, row.open ? "▾" : "▸", { fg: selected ? C.white : C.muted })
+          at(1, row.open ? "▾" : "▸", { fg: selected ? C.accentText : C.sideText })
           const label = truncate(row.session, inner - 6)
-          at(3, label, { fg: selected ? C.white : C.muted, bold: true })
-          if (!row.open) at(4 + widthOf(label), String(row.count), { fg: selected ? C.white : C.faint })
-          at(r.columns - 2, "+", { fg: selected ? C.white : C.faint })
+          at(3, label, { fg: selected ? C.accentText : C.sideText, bold: true })
+          if (!row.open) at(4 + widthOf(label), String(row.count), { fg: selected ? C.accentText : C.sideFaint })
+          at(r.columns - 2, "+", { fg: selected ? C.accentText : C.sideFaint })
           const target: Target = { kind: "session", server: row.server, sessionId: row.sessionId, session: row.session }
           hits.push({ rect: { ...line, x: r.x + r.columns - 3, columns: 3 }, left: () => run("newWindow", target) })
           hits.push({ rect: { ...line, columns: r.columns - 3 }, left: () => clickRow(row.key), right: (x, yy) => openMenu(menuFor(target, x, yy)) })
@@ -601,14 +620,14 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
         case "window": {
           const w = row.win
           const here = isHere(w)
-          at(3, here ? "▸" : "#", { fg: selected ? C.white : here ? C.here : C.faint, bold: here })
-          at(5, truncate(w.name, inner - 7), { fg: selected ? C.white : here ? C.white : C.text, bold: here || w.agent === "waiting" })
-          at(r.columns - 2, GLYPH[w.agent], { fg: selected ? C.white : GLYPH_COLOR[w.agent], bold: w.agent === "waiting" })
+          at(3, here ? "▸" : "#", { fg: selected ? C.accentText : here ? C.here : C.sideFaint, bold: here })
+          at(5, truncate(w.name, inner - 7), { fg: selected ? C.accentText : here ? C.sideBright : C.sideText, bold: here || w.agent === "waiting" })
+          at(r.columns - 2, GLYPH[w.agent], { fg: selected ? C.accentText : GLYPH_COLOR[w.agent], bold: w.agent === "waiting" })
           hits.push({ rect: line, left: () => clickRow(row.key), right: (x, yy) => openMenu(windowMenu(w, x, yy)) })
           break
         }
         case "newSession":
-          at(1, "+ New session", { fg: C.muted })
+          at(1, "+ New session", { fg: C.sideText })
           hits.push({ rect: line, left: () => run("newSession", { kind: "server", server: state.server }) })
           break
         case "blank":
@@ -712,7 +731,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
   }
 
   function button(frame: Frame, x: number, y: number, label: string, bg: Color, onClick: () => void) {
-    text(frame, x, y, label, style(frame, { fg: C.white, bg, bold: true }))
+    text(frame, x, y, label, style(frame, { fg: bg === C.accent ? C.accentText : C.white, bg, bold: true }))
     hits.push({ rect: { x, y, columns: widthOf(label), rows: 1 }, left: onClick })
   }
 
@@ -724,11 +743,11 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       : "↵ go   ^k jump   i message   F2 rename   ^n new   ^v/^x join   ^t move   right-click menu   ? help   q quit"
     const left = fresh ? state.status.text : ""
     let x = r.x + 1
-    if (left) x = text(frame, x, r.y, truncate(left, Math.floor(r.columns / 2)), style(frame, { fg: state.status.error ? C.danger : C.active, bg: C.rail, bold: true }), r) + 3
+    if (left) x = text(frame, x, r.y, truncate(left, Math.floor(r.columns / 2)), style(frame, { fg: state.status.error ? C.dangerText : C.success, bg: C.rail, bold: true }), r) + 3
     const room = r.x + r.columns - 1 - x
     if (room > 10) {
       const h = truncate(hint, room)
-      text(frame, r.x + r.columns - 1 - widthOf(h), r.y, h, style(frame, { fg: C.faint, bg: C.rail }), r)
+      text(frame, r.x + r.columns - 1 - widthOf(h), r.y, h, style(frame, { fg: C.sideFaint, bg: C.rail }), r)
     }
   }
 
@@ -761,7 +780,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       const on = i === m.index
       const bg = on ? (item.danger ? C.danger : C.accent) : C.raised
       fill(frame, line, bg)
-      text(frame, line.x + 1, line.y, item.label, style(frame, { fg: on ? C.white : item.danger ? C.danger : C.text, bg }), line)
+      text(frame, line.x + 1, line.y, item.label, style(frame, { fg: on ? (item.danger ? C.white : C.accentText) : item.danger ? C.dangerText : C.text, bg }), line)
       text(frame, line.x + line.columns - 1 - widthOf(item.keys), line.y, item.keys, style(frame, { fg: on ? C.white : C.faint, bg }), line)
       hits.push({ rect: line, left: () => run(item.action, m.target), right: () => run(item.action, m.target) })
     })
