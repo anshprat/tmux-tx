@@ -6,6 +6,9 @@
 - A bar that stays open and follows you to every window and server. It is a
   left column or a top row; `prefix B` swaps the two.
 - Agent-state glyphs: `!` waiting on you, `●` working, `○` idle.
+- `txui` (preview): the same list as a Slack-style app with mouse support,
+  right-click menus, rename, and new window, session and server. See
+  [txui](#txui-the-slack-style-app-preview).
 
 It started as a terminal-only replacement for the [HexoKit](https://hexokit.com)
 web dashboard. It also works with plain tmux.
@@ -32,6 +35,7 @@ on Linux has a current one. `install.sh` checks both versions.
 |---|---|
 | `--tmux-conf` | Also add tx to `~/.tmux.conf`, for plain tmux servers next to HexoKit |
 | `--no-reload` | Do not reload running tmux servers |
+| `--tui` | Also install `txui` (needs Node 24 or newer): runs `npm ci` in `tui/` and links `~/.local/bin/txui` |
 | `--uninstall` | Remove the links, the `~/.tmux.conf` line, and the keys and hooks on running servers |
 
 Updates: run `git pull` in this repo. The links point here, so there is nothing to copy.
@@ -47,6 +51,7 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 |---|---|
 | `prefix j` | Open the picker: every window on every server, with a live preview |
 | `prefix J` | Go to the agent that has waited longest for you, on any server |
+| `prefix u` | Open `txui`, the Slack-style app, in a popup (install it with `install.sh --tui`) |
 | `prefix b` | Open or close the left bar. It follows you to every window and server |
 | `prefix B` | Swap the bar between a left column and a top row (right column ↔ bottom row) |
 | `prefix P` | Show or hide the bar's preview, from any pane. The cursor stays where it is |
@@ -153,7 +158,57 @@ tx -w         # go to the agent that has waited longest for you
 tx -s         # left bar for a terminal split next to tmux (Ghostty: Cmd+D)
 tx -l         # print the list and exit
 tx --help
+txui          # the Slack-style app (install.sh --tui)
 ```
+
+## txui: the Slack-style app (preview)
+
+`txui` shows every server, session and window in one screen, laid out like
+Slack. It is built on [vercel-labs/tui](https://github.com/vercel-labs/tui)
+and needs Node 24 or newer. The fzf picker and the bar stay as they are.
+
+1. Install: `tmux-tx/install.sh --tui`
+2. Open it: press `prefix u`, or run `txui` in a shell.
+
+Layout:
+
+- **Rail** (far left): one tile per server. `!` marks a server where an agent
+  waits on you. `+` makes a new server.
+- **Sidebar**: "Waiting on you" across all servers, then each session with its
+  windows. `▸` marks the window your terminal is in.
+- **Main pane**: a live preview of the selected window, and a message box
+  that types into it.
+
+| Mouse | Action |
+|---|---|
+| Click | Select a window, session or server |
+| Double-click | Go to the window (moves your terminal) |
+| Right-click a window | Go, send a message, rename, new window next to it, join into your window, move into your session, close |
+| Right-click a session header | New window, rename, fold, new session, close |
+| Right-click a server tile, or click `⌄` | New session, new server |
+| Click `+` | New window in that session, new session, or new server |
+| Click `⋯` | The window menu |
+
+| Keys | Action |
+|---|---|
+| `↑` `↓` or `j` `k` | Select a window |
+| `Enter` | Go to the window. In the popup, txui then closes |
+| `ctrl-k` or `/` | Jump to any window, on any server |
+| `[` `]` | Previous / next server |
+| `i` | Type a message into the window. `Enter` sends it |
+| `F2` or `r` | Rename the window or session |
+| `ctrl-n` | New window next to the selected one |
+| `ctrl-v` / `ctrl-x` | Join the window into yours: side by side / stacked |
+| `ctrl-t` | Move the window into your session |
+| `ctrl-w` | Close the window or session. txui asks first |
+| `S` / `N` | New session / new server |
+| `m`, `?`, `q` | Menu, help, quit |
+
+Faster start (optional): run `npm install && npm run build` in `tui/`. This
+builds `tui/dist/txui` with [scriptc](https://www.npmjs.com/package/scriptc),
+and `bin/txui` uses it when it exists. The build tools take about 550 MB.
+
+Development: in `tui/`, run `npm install`, then `npm test` and `npm run typecheck`.
 
 ## Agent glyphs
 

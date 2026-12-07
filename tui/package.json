@@ -1,0 +1,25 @@
+{
+  "name": "txui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "tx as a Slack-like terminal app: every tmux server, session and window, with mouse menus",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test test/*.test.ts",
+    "build": "scriptc build src/main.ts -o dist/txui",
+    "typecheck": "tsc -p tsconfig.check.json"
+  },
+  "dependencies": {
+    "tui": "0.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "scriptc": "0.5.1",
+    "typescript": "5.9.3"
+  }
+}
