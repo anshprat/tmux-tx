@@ -1,0 +1,41 @@
+.{
+    .id = "io.github.anshprat.txn",
+    .name = "txn",
+    .display_name = "txn",
+    .description = "Every tmux server, session and window on this machine, with a live terminal. A native stand-in for the HexoKit dashboard.",
+    .version = "0.1.0",
+    .icons = .{"assets/icon.png"},
+    .platforms = .{ "macos", "linux" },
+    // command: tmux itself (listing, actions, and the terminal's attach).
+    .permissions = .{ "view", "command", "notifications" },
+    .capabilities = .{ "native_views", "gpu_surfaces" },
+    .shortcuts = .{
+        .{ .id = "txn.palette", .key = "k", .modifiers = .{"primary"} },
+        .{ .id = "txn.new_window", .key = "t", .modifiers = .{"primary"} },
+        .{ .id = "txn.next_waiting", .key = "j", .modifiers = .{"primary"} },
+        .{ .id = "txn.refresh", .key = "r", .modifiers = .{ "primary", "shift" } },
+    },
+    .shell = .{
+        .windows = .{
+            .{
+                .label = "main",
+                .title = "txn",
+                .width = 1400,
+                .height = 860,
+                .min_width = 820,
+                .min_height = 480,
+                .restore_policy = "center_on_primary",
+                .views = .{
+                    .{ .label = "txn-canvas", .kind = "gpu_surface", .fill = true, .role = "txn canvas", .accessibility_label = "txn", .gpu_backend = "metal", .gpu_pixel_format = "bgra8_unorm", .gpu_present_mode = "timer", .gpu_alpha_mode = "opaque", .gpu_color_space = "srgb", .gpu_vsync = true },
+                },
+            },
+        },
+    },
+    .security = .{
+        .navigation = .{
+            .allowed_origins = .{ "zero://app", "zero://inline" },
+            .external_links = .{ .action = "deny" },
+        },
+    },
+    .web_engine = "system",
+}

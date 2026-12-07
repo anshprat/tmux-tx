@@ -1,0 +1,165 @@
+<!-- txn: the sidebar lists every tmux server, session and window; the
+     right side is a live terminal on the selected window, with a header
+     and a status line. Right-click a row for its actions. A dialog (names
+     and kill confirmations) and the Cmd+K palette sit on top as overlays. -->
+<stack>
+  <column grow="1" background="background">
+    <split grow="1" value="{split}" on-resize="split_resized">
+      <column min-width="220" background="surface">
+        <row height="44" padding="12" gap="8" cross="center">
+          <text grow="1">txn</text>
+          <button size="sm" variant="ghost" on-press="open_palette" label="Find a window">Find</button>
+          <button size="sm" variant="ghost" on-press="ask_new_server" label="New server">+ Server</button>
+        </row>
+        <separator />
+        <scroll grow="1">
+          <list label="Windows" role="list">
+            <for each="rows" as="r" key="key">
+              <if test="{r.isServer}">
+                <!-- Click folds or unfolds the server; a folded server shows its session count. -->
+                <row key="{r.key}" height="34" padding="8" gap="6" cross="center" on-press="toggle_server:{r.index}" label="{r.label}">
+                  <if test="{r.open}">
+                    <icon name="chevron-down" width="12" height="12" foreground="text_muted" />
+                  </if>
+                  <else>
+                    <icon name="chevron-right" width="12" height="12" foreground="text_muted" />
+                  </else>
+                  <text grow="1" wrap="false">{r.label}</text>
+                  <text size="sm" foreground="text_muted" wrap="false">{r.meta}</text>
+                  <if test="{r.waiting}">
+                    <badge variant="destructive">{r.badge}</badge>
+                  </if>
+                  <context-menu>
+                    <menu-item on-press="ask_new_session:{r.index}">New session…</menu-item>
+                  </context-menu>
+                </row>
+              </if>
+              <if test="{r.isSession}">
+                <!-- Click folds or unfolds the session; a folded session shows its window count and waiting badge. -->
+                <row key="{r.key}" height="26" padding="8" gap="6" cross="center" on-press="toggle_session:{r.index}" label="{r.label}">
+                  <spacer width="8" />
+                  <if test="{r.open}">
+                    <icon name="chevron-down" width="10" height="10" foreground="text_muted" />
+                  </if>
+                  <else>
+                    <icon name="chevron-right" width="10" height="10" foreground="text_muted" />
+                  </else>
+                  <text size="sm" foreground="text_muted" grow="1" wrap="false">{r.label}</text>
+                  <text size="sm" foreground="text_muted" wrap="false">{r.meta}</text>
+                  <if test="{r.waiting}">
+                    <badge variant="destructive">{r.badge}</badge>
+                  </if>
+                  <context-menu>
+                    <menu-item on-press="new_window:{r.index}">New window</menu-item>
+                    <menu-item on-press="ask_rename_session:{r.index}">Rename session…</menu-item>
+                    <separator />
+                    <menu-item on-press="ask_kill_session:{r.index}">Kill session…</menu-item>
+                  </context-menu>
+                </row>
+              </if>
+              <if test="{r.isWindow}">
+                <list-item key="{r.key}" height="28" padding="8" gap="8" cross="center" selected="{r.selected}" on-press="pick:{r.index}" role="listitem" label="{r.label}">
+                  <spacer width="14" />
+                  <if test="{r.waiting}">
+                    <text width="14" foreground="warning">{r.glyph}</text>
+                  </if>
+                  <else>
+                    <if test="{r.busy}">
+                      <text width="14" foreground="success">{r.glyph}</text>
+                    </if>
+                    <else>
+                      <text width="14" foreground="text_muted">{r.glyph}</text>
+                    </else>
+                  </else>
+                  <text grow="1" wrap="false">{r.label}</text>
+                  <text size="sm" foreground="text_muted">{r.meta}</text>
+                  <context-menu>
+                    <menu-item on-press="ask_rename_window:{r.index}">Rename window…</menu-item>
+                    <menu-item on-press="new_window:{r.index}">New window</menu-item>
+                    <separator />
+                    <menu-item on-press="ask_kill_window:{r.index}">Kill window…</menu-item>
+                  </context-menu>
+                </list-item>
+              </if>
+            </for>
+          </list>
+        </scroll>
+      </column>
+      <column min-width="420">
+        <row height="56" padding="12" gap="12" cross="center" background="surface">
+          <column gap="2" grow="1">
+            <text wrap="false">{title}</text>
+            <text size="sm" foreground="text_muted" wrap="false">{subtitle}</text>
+          </column>
+          <text size="sm" foreground="info" wrap="false">{noteText}</text>
+          <text size="sm" foreground="warning">{agentText}</text>
+          <if test="{hasSel}">
+            <button size="sm" variant="ghost" on-press="new_window_here" label="New window">+ Window</button>
+          </if>
+        </row>
+        <separator />
+        <terminal pty="{termKey}" scrollback="{scrollback}" on-terminal="term_state" autofocus="true" grow="1" focus-ring="background" label="Terminal" />
+        <status-bar>{statusText}</status-bar>
+      </column>
+    </split>
+  </column>
+  <if test="{dialogOpen}">
+    <panel background="scrim" on-press="cancel" label="Dialog backdrop">
+      <column main="center" cross="center">
+        <dialog width="420" height="190" label="{dialogTitle}" on-dismiss="cancel">
+          <column padding="18" gap="10">
+            <text>{dialogTitle}</text>
+            <if test="{asksName}">
+              <text-field text="{fieldText}" placeholder="{dialogPlaceholder}" autofocus="true" on-input="field_edit" on-submit="confirm" label="Name" />
+            </if>
+            <if test="{hasHint}">
+              <text size="sm" foreground="destructive">{hintText}</text>
+            </if>
+            <spacer grow="1" />
+            <row gap="8" cross="center">
+              <text size="sm" foreground="text_muted" grow="1">Enter confirms · Esc cancels</text>
+              <button size="sm" variant="ghost" on-press="cancel">Cancel</button>
+              <if test="{isKill}">
+                <button size="sm" variant="destructive" on-press="confirm" label="Confirm">{confirmLabel}</button>
+              </if>
+              <else>
+                <button size="sm" variant="primary" on-press="confirm" label="Confirm">{confirmLabel}</button>
+              </else>
+            </row>
+          </column>
+        </dialog>
+      </column>
+    </panel>
+  </if>
+  <if test="{paletteOpen}">
+    <panel background="scrim" on-press="cancel" label="Palette backdrop">
+      <column main="start" cross="center" padding="80">
+        <dialog width="560" height="420" label="Find a window" on-dismiss="cancel">
+          <column padding="12" gap="8">
+            <search-field text="{fieldText}" placeholder="Window, session or server…" autofocus="true" on-input="field_edit" on-submit="confirm" label="Find a window" />
+            <if test="{hasHint}">
+              <text size="sm" foreground="destructive">{hintText}</text>
+            </if>
+            <scroll grow="1">
+              <list label="Matches" role="list">
+                <for each="paletteRows" as="p" key="key">
+                  <list-item key="{p.key}" height="32" padding="8" gap="8" cross="center" on-press="pick_close:{p.index}" role="listitem" label="{p.label}">
+                    <if test="{p.waiting}">
+                      <text width="14" foreground="warning">{p.glyph}</text>
+                    </if>
+                    <else>
+                      <text width="14" foreground="text_muted">{p.glyph}</text>
+                    </else>
+                    <text grow="1" wrap="false">{p.label}</text>
+                    <text size="sm" foreground="text_muted" wrap="false">{p.meta}</text>
+                  </list-item>
+                </for>
+              </list>
+            </scroll>
+            <text size="sm" foreground="text_muted">Enter opens the first match · Esc closes</text>
+          </column>
+        </dialog>
+      </column>
+    </panel>
+  </if>
+</stack>
