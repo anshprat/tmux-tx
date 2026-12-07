@@ -183,7 +183,9 @@ Layout:
 - **Sidebar**: "Waiting on you" across all servers, then each session with its
   windows. `▸` marks the window your terminal is in.
 - **Main pane**: a live preview of the selected window, and a message box
-  that types into it.
+  that types into it. A split window shows every pane in its place, scaled
+  to fit, with tmux's borders. A green border marks the active pane. A zoomed
+  window shows only its zoomed pane. tx bars are left out.
 - **Colors**: Slack's "Raspberry Beret" theme in dark mode, read from Slack's
   Preferences → Appearance. An agent waiting on you gets Slack's mention pink;
   a working agent gets Slack's active-presence purple. Change the colors in
