@@ -66,6 +66,7 @@ type Action =
   | "newSession"
   | "closeSession"
   | "newServer"
+  | "rail"
 
 interface MenuItem {
   label: string
@@ -116,9 +117,24 @@ type Row =
   | { kind: "window"; win: Win; key: string }
   | { kind: "newSession" }
 
+/** Settings kept between runs (main.ts stores them in a file). */
+export interface Prefs {
+  /** Server names in the rail: true = shown, false = hidden, unset = shown when the terminal is wide. */
+  railWide?: boolean
+}
+
+/** The rail is this wide when it hides server names. */
+const RAIL_NARROW = 6
+/** Unset railWide shows server names from this terminal width. */
+const RAIL_AUTO_WIDE = 120
+
 export interface UiOptions {
   /** Called after a successful "go", for example to close a popup. */
   onGo?: () => void
+  /** Settings from the last run. */
+  prefs?: Prefs
+  /** Saves the settings after the user changes one. */
+  savePrefs?: (prefs: Prefs) => void
   /** Asks the app to draw again (tui's app.redraw), after async work. */
   redraw?: () => void
   now?: () => number
@@ -141,7 +157,10 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
     composing: false,
     draft: "",
     lastClick: { key: "", at: 0 },
+    railWide: options.prefs?.railWide,
   }
+  // What the last frame drew, so the toggle flips what the user sees.
+  let railShown = false
 
   let hits: Hit[] = []
   const styleIds = new Map<string, number>()
@@ -355,8 +374,27 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       case "newServer":
         state.dialog = { kind: "newServer" }
         break
+      case "rail":
+        toggleRail()
+        break
     }
     redraw()
+  }
+
+  /** Show or hide the server names in the rail, and keep the choice for the next run. */
+  function toggleRail() {
+    state.railWide = !railShown
+    options.savePrefs?.({ railWide: state.railWide })
+    redraw()
+  }
+
+  /** Rail width: narrow (labels only) or wide enough for the longest server name. */
+  function railWidth(columns: number): number {
+    if (!(state.railWide ?? columns >= RAIL_AUTO_WIDE)) return RAIL_NARROW
+    const longest = Math.max(widthOf("New server"), ...state.snap.servers.map((s) => widthOf(s)))
+    // "▌ ex " + name + " ! "
+    const wide = Math.min(RAIL_NARROW + longest + 3, 28, Math.floor(columns * 0.25))
+    return wide >= RAIL_NARROW + 8 ? wide : RAIL_NARROW
   }
 
   function windowMenu(win: Win, x: number, y: number): Menu {
@@ -407,6 +445,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
       items: [
         { label: "New session…", keys: "S", action: "newSession" },
         { label: "New server…", keys: "N", action: "newServer" },
+        { label: railShown ? "Hide server names" : "Show server names", keys: "e", action: "rail" },
       ],
     }
   }
@@ -441,7 +480,8 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
     hits = []
     const { columns: W, rows: H } = frame.rect
     fill(frame, frame.rect, C.main)
-    const railW = 6
+    const railW = railWidth(W)
+    railShown = railW > RAIL_NARROW
     const sideW = Math.max(24, Math.min(38, Math.floor(W * 0.24)))
     const body = H - 1
     drawRail(frame, { x: 0, y: 0, columns: railW, rows: body })
@@ -454,16 +494,26 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
 
   function drawRail(frame: Frame, r: Rect) {
     fill(frame, r, C.rail)
-    let y = r.y + 1
+    const wide = r.columns > RAIL_NARROW
+    const faint = style(frame, { fg: C.faint, bg: C.rail })
+    // Top row: the button that shows or hides the server names.
+    text(frame, r.x + 2, r.y, wide ? "«  Servers" : "»", faint, r)
+    hits.push({ rect: { x: r.x, y: r.y, columns: r.columns, rows: 1 }, left: toggleRail })
+    let y = r.y + 2
     const labels = railLabels(state.snap.servers)
+    const nameW = r.columns - RAIL_NARROW - 3
     for (const server of state.snap.servers) {
       if (y + 1 >= r.y + r.rows - 2) break
       const selected = server === state.server
       const tile = ` ${(labels.get(server) ?? "").padEnd(2)} `
       if (selected) text(frame, r.x, y, "▌", style(frame, { fg: C.white, bg: C.rail }))
       text(frame, r.x + 1, y, tile, style(frame, { fg: C.white, bg: selected ? C.accent : C.line, bold: selected }))
+      if (wide) {
+        const name = truncate(server, nameW)
+        text(frame, r.x + RAIL_NARROW, y, name, style(frame, { fg: selected ? C.white : C.muted, bg: C.rail, bold: selected }), r)
+      }
       const waits = state.snap.windows.some((w) => w.server === server && w.agent === "waiting")
-      if (waits) text(frame, r.x + 5, y, "!", style(frame, { fg: C.waiting, bg: C.rail, bold: true }))
+      if (waits) text(frame, wide ? r.x + r.columns - 2 : r.x + 5, y, "!", style(frame, { fg: C.waiting, bg: C.rail, bold: true }))
       const tileRect = { x: r.x, y, columns: r.columns, rows: 1 }
       hits.push({
         rect: tileRect,
@@ -478,6 +528,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
     }
     const plusY = r.y + r.rows - 2
     text(frame, r.x + 1, plusY, " +  ", style(frame, { fg: C.muted, bg: C.line }))
+    if (wide) text(frame, r.x + RAIL_NARROW, plusY, truncate("New server", nameW), style(frame, { fg: C.muted, bg: C.rail }), r)
     hits.push({ rect: { x: r.x, y: plusY, columns: r.columns, rows: 1 }, left: () => run("newServer", { kind: "server", server: "" }) })
   }
 
@@ -935,6 +986,7 @@ export function createUi(tmux: Tmux, options: UiOptions = {}) {
     else if (matchesShortcut(key, "right") && target?.kind === "session" && state.collapsed.has(state.selected)) run("toggle", target)
     else if (matchesShortcut(key, "[") || matchesShortcut(key, "]")) switchServer(key.text === "]" ? 1 : -1)
     else if (matchesShortcut(key, "ctrl+k") || matchesShortcut(key, "/")) openSwitcher()
+    else if (matchesShortcut(key, "e")) toggleRail()
     else if (matchesShortcut(key, "i") && win) run("message", target)
     else if (matchesShortcut(key, "f2") || matchesShortcut(key, "r")) run(target?.kind === "session" ? "renameSession" : "rename", target)
     else if (matchesShortcut(key, "ctrl+n")) run("newWindow", target)
@@ -1040,6 +1092,7 @@ const HELP = [
   "Mouse",
   "  click: select a window      double-click: go there (moves your terminal)",
   "  right-click: menu for a window, a session (its header) or a server (rail)",
+  "  click » or « at the top of the rail: show or hide the server names",
   "  click the message box to type into the selected window",
   "",
   "Keys",
@@ -1050,4 +1103,5 @@ const HELP = [
   "  ^v / ^x      join it into your window: side by side / stacked",
   "  ^t           move it into your session",
   "  S / N        new session / new server  m  menu   ?  help   q  quit",
+  "  e            show or hide the server names in the rail",
 ]

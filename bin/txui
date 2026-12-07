@@ -2,8 +2,9 @@
 # txui — the Slack-style tmux app in tui/: click, right-click menus, rename,
 # new window / session / server, join, move, close, quick switcher.
 #
-# Runs tui/dist/txui (native build, `npm run build` in tui/) if it exists,
-# else `node tui/src/main.ts` (Node 24 or newer, after `npm install` in tui/).
+# Runs tui/dist/txui (native build, `npm run build` in tui/) if it exists and
+# is newer than the sources, else `node tui/src/main.ts` (Node 24 or newer,
+# after `npm install` in tui/).
 set -euo pipefail
 
 self="${BASH_SOURCE[0]}"
@@ -13,7 +14,10 @@ while [ -L "$self" ]; do
 done
 tui="$(cd "$(dirname "$self")/../tui" && pwd)"
 
-if [ -x "$tui/dist/txui" ]; then exec "$tui/dist/txui" "$@"; fi
+# The native build, unless a source file changed after it was built (git pull, edits).
+if [ -x "$tui/dist/txui" ] && [ -z "$(find "$tui/src" -name '*.ts' -newer "$tui/dist/txui" 2>/dev/null | head -1)" ]; then
+  exec "$tui/dist/txui" "$@"
+fi
 
 die() { printf 'txui: %s\n' "$*" >&2; exit 1; }
 command -v node >/dev/null || die "node not found. Install Node 24 or newer."

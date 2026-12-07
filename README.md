@@ -173,7 +173,10 @@ and needs Node 24 or newer. The fzf picker and the bar stay as they are.
 Layout:
 
 - **Rail** (far left): one tile per server. `!` marks a server where an agent
-  waits on you. `+` makes a new server.
+  waits on you. `+` makes a new server. Click `»` at the top, or press `e`, to
+  show the full server names; `«` hides them. The rail shows them by default
+  in a terminal 120 columns or wider. txui keeps your choice in
+  `~/.local/state/tx/txui.json`.
 - **Sidebar**: "Waiting on you" across all servers, then each session with its
   windows. `▸` marks the window your terminal is in.
 - **Main pane**: a live preview of the selected window, and a message box
@@ -185,7 +188,7 @@ Layout:
 | Double-click | Go to the window (moves your terminal) |
 | Right-click a window | Go, send a message, rename, new window next to it, join into your window, move into your session, close |
 | Right-click a session header | New window, rename, fold, new session, close |
-| Right-click a server tile, or click `⌄` | New session, new server |
+| Right-click a server tile, or click `⌄` | New session, new server, show or hide server names |
 | Click `+` | New window in that session, new session, or new server |
 | Click `⋯` | The window menu |
 
@@ -202,11 +205,12 @@ Layout:
 | `ctrl-t` | Move the window into your session |
 | `ctrl-w` | Close the window or session. txui asks first |
 | `S` / `N` | New session / new server |
+| `e` | Show or hide the server names in the rail |
 | `m`, `?`, `q` | Menu, help, quit |
 
 Faster start (optional): run `npm install && npm run build` in `tui/`. This
 builds `tui/dist/txui` with [scriptc](https://www.npmjs.com/package/scriptc),
-and `bin/txui` uses it when it exists. The build tools take about 550 MB.
+and `bin/txui` uses it when it is newer than the sources in `tui/src`. The build tools take about 550 MB.
 
 Development: in `tui/`, run `npm install`, then `npm test` and `npm run typecheck`.
 

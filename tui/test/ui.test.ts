@@ -1,17 +1,18 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createTestApp } from "tui"
-import { createUi } from "../src/ui.ts"
+import { createUi, type Prefs } from "../src/ui.ts"
 import { fakeTmux, sample } from "./fake.ts"
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 
-async function setup(columns = 110, rows = 24) {
+async function setup(columns = 110, rows = 24, prefs: Prefs = {}) {
   const { windows, client } = sample()
   const { tmux, log } = fakeTmux(windows, client)
   let app: ReturnType<typeof createTestApp> | undefined
   let went = 0
-  const ui = createUi(tmux, { redraw: () => app?.frame.redraw(), onGo: () => went++ })
+  const saved: Prefs[] = []
+  const ui = createUi(tmux, { redraw: () => app?.frame.redraw(), onGo: () => went++, prefs, savePrefs: (p) => saved.push(p) })
   ui.onQuit(() => {})
   app = createTestApp({ columns, rows, mouse: true, view: ui.view, keys: ui.keys })
   await ui.refresh()
@@ -30,7 +31,7 @@ async function setup(columns = 110, rows = 24) {
     return p
   }
   const rightClick = (x: number, y: number) => a.input(`\x1b[<2;${x + 1};${y + 1}M\x1b[<2;${x + 1};${y + 1}m`)
-  return { app: a, ui, log, screen, at, settle, rightClick, went: () => went }
+  return { app: a, ui, log, screen, at, settle, rightClick, saved, went: () => went }
 }
 
 test("starts on the window your terminal shows, with its picture", async () => {
@@ -126,7 +127,7 @@ test("ctrl+k jumps to a window on another server", async () => {
   t.app.press("enter")
   await t.settle()
   assert.match(t.screen(), /# terraform {2}infra:1 · noon/)
-  assert.match(t.screen(), /^ {7}noon/m) // the sidebar shows server noon
+  assert.match(t.screen(), /^ {2}» {4}noon/m) // the sidebar shows server noon
 })
 
 test("message box sends text to the selected window", async () => {
@@ -147,7 +148,7 @@ test("rail click switches server; session and server menus", async () => {
   const tile = t.at(" no ")
   t.app.click(tile.x + 1, tile.y)
   await t.settle()
-  assert.match(t.screen(), /^ {7}noon/m)
+  assert.match(t.screen(), /^ {2}» {4}noon/m)
   const loom = t.at("▾ loom")
   t.rightClick(loom.x + 2, loom.y)
   await t.settle()
@@ -218,4 +219,43 @@ test("rail labels are unique", async () => {
   const { railLabels } = await import("../src/ui.ts")
   const labels = railLabels(["experiments", "txtest", "txtest2", "tx", "noon", "n"])
   assert.deepEqual([...labels.values()], ["ex", "tx", "t2", "t0", "no", "n0"])
+})
+
+test("rail: e, the « » button and the server menu show or hide server names", async () => {
+  const t = await setup()
+  const named = () => / no {2}noon/.test(t.screen())
+  assert.ok(!named(), "110 columns start with labels only")
+  assert.match(t.screen(), /^ {2}»/m)
+  t.app.input("e")
+  await t.settle()
+  assert.ok(named(), `e shows the names:\n${t.screen()}`)
+  assert.match(t.screen(), / ex {2}experiments/)
+  assert.match(t.screen(), /«  Servers/)
+  assert.match(t.screen(), /New server/)
+  assert.deepEqual(t.saved, [{ railWide: true }])
+  const hide = t.at("«")
+  t.app.click(hide.x, hide.y)
+  await t.settle()
+  assert.ok(!named(), "« hides them")
+  const tile = t.at(" no ")
+  t.rightClick(tile.x + 1, tile.y)
+  await t.settle()
+  t.app.click(t.at("Show server names").x, t.at("Show server names").y)
+  await t.settle()
+  assert.ok(named(), "the server menu shows them")
+  assert.deepEqual(t.saved, [{ railWide: true }, { railWide: false }, { railWide: true }])
+  // A wide rail still switches server on click.
+  t.app.click(t.at(" no  noon").x + 6, t.at(" no  noon").y)
+  await t.settle()
+  assert.match(t.screen(), /# \S+ {2}loom:\d+ · noon/)
+})
+
+test("rail: wide terminals show server names; a saved choice wins", async () => {
+  const wide = await setup(160, 30)
+  assert.match(wide.screen(), / no {2}noon/)
+  const kept = await setup(160, 30, { railWide: false })
+  assert.doesNotMatch(kept.screen(), / no {2}noon/)
+  const small = await setup(80, 24, { railWide: true })
+  assert.match(small.screen(), / no {2}noon/)
+  assert.ok(small.app.screen().every((line) => line.length <= 80))
 })
