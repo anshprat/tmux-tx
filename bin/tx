@@ -20,6 +20,8 @@
 #   tx -l           print the list and exit (no fzf)
 #
 # In the picker:  enter = jump   ctrl-n = new window in the highlighted session
+#                 ctrl-v / ctrl-x = move the highlighted window's pane in here
+#                 as a split: side by side / stacked (as in Vim and fzf.vim)
 #                 ctrl-r = reload   ctrl-/ = move or hide the preview
 #
 # AGENT column:  ! waiting (on you)   ● active (working)   ○ idle
@@ -57,7 +59,10 @@ rows() {
     tmux -L "$srv" list-windows -a -F \
       "$srv$TAB#{window_id}$TAB#{session_name}$TAB#{window_index}$TAB#{window_name}$TAB#{P:#{@rk_pane_agent_state} }$TAB#{pane_current_path}" \
       2>/dev/null || true
-  done | awk -F'\t' '$3 !~ /^_rk-/'
+  done | awk -F'\t' '$3 !~ /^_rk-/ && !seen[$1 FS $2]++'
+  # One row per window: a window linked into several sessions (or twice into
+  # one, with link-window) keeps only its first link. Two rows with the same
+  # server + window_id would confuse the bar's --track --id-nth=1,2.
 }
 
 # Display rows: hidden fields 1-2 (server, window_id), visible field 3 (pretty line).
@@ -104,6 +109,25 @@ new_window() {
   path="$(tmux -L "$srv" display-message -p -t "$wid" '#{pane_current_path}')"
   nwid="$(tmux -L "$srv" new-window -d -a -t "$wid" -c "$path" -P -F '#{window_id}')"
   jump "$srv" "$nwid"
+}
+
+# ctrl-v / ctrl-x in the picker: move the active pane of window <window_id>
+# into the window your terminal shows, as a split (tmux join-pane):
+# $3 = -h side by side (ctrl-v), -v stacked (ctrl-x). The program in it keeps
+# running. tmux moves panes only inside one server, and one pane cannot show
+# in two places. Undo: prefix ! (break-pane).
+join_window() {
+  local srv="$1" wid="$2" dir="${3:--h}" cur here dst out
+  if [ -z "${TMUX:-}" ]; then echo "tx: joining a window works inside tmux only"; return 0; fi
+  cur="$(cur_server)"
+  if [ "$srv" != "$cur" ]; then say "can only join windows from this server ($cur)"; return 0; fi
+  here="$(tmux display-message -p ${TX_CLIENT:+-c "$TX_CLIENT"} '#{window_id}')"
+  if [ "$wid" = "$here" ]; then say "that is the window you are in"; return 0; fi
+  # Split your pane, not the tx bar: "1" = active pane, "11" = active bar,
+  # "0" = other pane. Take the active pane, else the first pane that is not the bar.
+  dst="$(tmux list-panes -t "$here" -F '#{pane_active}#{@tx_sidebar} #{pane_id}' \
+    | awk '$1 == "1" { a = $2 } $1 == "0" && !f { f = $2 } END { print (a ? a : f) }')"
+  if ! out="$(tmux join-pane "$dir" -s "$wid" -t "$dst" 2>&1)"; then say "$out"; fi
 }
 
 # --- New session / new server (prefix S / prefix N) ---------------------------
@@ -453,12 +477,12 @@ waiting="$(list | awk -F'\t' '$4 ~ /^waiting:/' | wc -l | tr -d ' ')"
 pick="$(
   list | fzf --ansi --delimiter="$TAB" --with-nth=3 --no-sort --layout=reverse \
     --prompt='tx> ' --header-lines=1 \
-    --header="$waiting waiting  ·  enter: jump  ctrl-n: new window here  ctrl-r: reload  ctrl-/: move preview" \
+    --header="$waiting waiting  ·  enter: jump  ctrl-n: new window here  ctrl-v/ctrl-x: join here side by side/stacked  ctrl-r: reload  ctrl-/: move preview" \
     --preview='tmux -L {1} capture-pane -e -p -t {2}' \
     --preview-window='right,45%,follow,border-left,<170(down,45%,follow,border-top)' \
     --bind="ctrl-r:reload($SELF --list-raw)" \
     --bind='ctrl-/:change-preview-window(right,45%,follow,border-left|down,45%,follow,border-top|hidden)' \
-    --expect=ctrl-n
+    --expect=ctrl-n,ctrl-v,ctrl-x
 )" || exit 0
 
 # --expect prints the key on line 1 (empty for Enter) and the row on line 2.
@@ -469,8 +493,9 @@ row="$(sed -n 2p <<<"$pick")"
 [ -n "$row" ] || exit 0
 srv="$(cut -f1 <<<"$row")"
 wid="$(cut -f2 <<<"$row")"
-if [ "$key" = "ctrl-n" ]; then
-  new_window "$srv" "$wid"
-else
-  jump "$srv" "$wid"
-fi
+case "$key" in
+  ctrl-n) new_window "$srv" "$wid" ;;
+  ctrl-v) join_window "$srv" "$wid" -h ;;
+  ctrl-x) join_window "$srv" "$wid" -v ;;
+  *) jump "$srv" "$wid" ;;
+esac
