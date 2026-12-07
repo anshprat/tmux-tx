@@ -4,10 +4,12 @@
 #   ./install.sh               install, then reload the tmux servers that use it
 #   ./install.sh --tmux-conf   also add tx to ~/.tmux.conf (plain tmux servers)
 #   ./install.sh --no-reload   install without reloading running tmux servers
+#   ./install.sh --tui         also install txui, the Slack-style app (needs Node 24+)
 #   ./install.sh --uninstall   remove everything install.sh added
 #
 # What it changes:
 #   ~/.local/bin/tx                          symlink to bin/tx in this repo
+#   ~/.local/bin/txui                        symlink to bin/txui (--tui only; also runs npm in tui/)
 #   ~/.config/hexokit/tmux.d/20-tx.conf      symlink to tmux/tx.conf (only if HexoKit is installed)
 #   ~/.tmux.conf                             one source-file line (no HexoKit, or --tmux-conf)
 #
@@ -73,14 +75,26 @@ reload() {
   done
 }
 
+# txui: the TypeScript app in tui/. Installs only its runtime package (vercel-labs/tui).
+install_tui() {
+  command -v node >/dev/null || die "--tui needs Node 24 or newer: node not found"
+  node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' \
+    || die "--tui needs Node 24 or newer: found $(node --version)"
+  command -v npm >/dev/null || die "--tui needs npm: npm not found"
+  (cd "$REPO/tui" && npm ci --omit=dev --no-audit --no-fund --no-update-notifier --loglevel=error) || die "npm ci failed in $REPO/tui"
+  ln -sfn "$REPO/bin/txui" "$BIN_DIR/txui"
+  ok "linked $BIN_DIR/txui (node $(node --version))"
+}
+
 install() {
-  local want_tmux_conf="$1" no_reload="$2"
+  local want_tmux_conf="$1" no_reload="$2" want_tui="$3"
   check_deps
 
   mkdir -p "$BIN_DIR"
   ln -sfn "$REPO/bin/tx" "$BIN_DIR/tx"
   ok "linked $BIN_DIR/tx"
   case ":$PATH:" in *":$BIN_DIR:"*) ;; *) warn "$BIN_DIR is not on PATH. Add it to run 'tx' from a shell." ;; esac
+  [ "$want_tui" = 1 ] && install_tui
 
   if [ -d "$HK_DROPIN_DIR" ]; then
     ln -sfn "$REPO/tmux/tx.conf" "$HK_DROPIN"
@@ -105,11 +119,14 @@ install() {
   fi
 
   printf '\nDone. Try it: run "tx", or press prefix then j inside tmux.\n'
+  [ "$want_tui" = 1 ] && printf 'txui: run "txui", or press prefix then u inside tmux.\n'
+  return 0
 }
 
 uninstall() {
   local srv f
   [ -L "$BIN_DIR/tx" ] && rm -f "$BIN_DIR/tx" && ok "removed $BIN_DIR/tx"
+  [ -L "$BIN_DIR/txui" ] && rm -f "$BIN_DIR/txui" && ok "removed $BIN_DIR/txui"
   [ -L "$HK_DROPIN" ] && rm -f "$HK_DROPIN" && ok "removed $HK_DROPIN"
   if grep -qF "$MARK" "$TMUX_CONF" 2>/dev/null; then
     # Drop the marker line and the source-file line after it.
@@ -127,7 +144,7 @@ uninstall() {
     for h in session-window-changed client-session-changed client-attached client-detached; do
       tmux -L "$srv" set-hook -gu "$h[42]" 2>/dev/null || true
     done
-    tmux -L "$srv" unbind j \; unbind J \; unbind b \; unbind B \; unbind P \; unbind S \; unbind N \; unbind '\' \
+    tmux -L "$srv" unbind j \; unbind J \; unbind b \; unbind B \; unbind P \; unbind S \; unbind N \; unbind u \; unbind '\' \
       \; bind c new-window \; bind s choose-tree -Zs \; bind w choose-tree -Zw \; bind - delete-buffer \
       \; set -gu @tx_agent \; set -gu window-status-format \; set -gu window-status-current-format \
       \; set -gu status-left \; set -gu status-left-length \; set -gu @tx_sidebar_pos \; set -gu @tx_input 2>/dev/null || true
@@ -139,15 +156,16 @@ uninstall() {
   printf '\nUninstalled. This repo folder is untouched.\n'
 }
 
-want_tmux_conf=0 no_reload=0 mode=install
+want_tmux_conf=0 no_reload=0 want_tui=0 mode=install
 for arg in "$@"; do
   case "$arg" in
     --tmux-conf) want_tmux_conf=1 ;;
     --no-reload) no_reload=1 ;;
+    --tui) want_tui=1 ;;
     --uninstall) mode=uninstall ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) die "unknown option: $arg (see --help)" ;;
   esac
 done
 
-if [ "$mode" = uninstall ]; then uninstall; else install "$want_tmux_conf" "$no_reload"; fi
+if [ "$mode" = uninstall ]; then uninstall; else install "$want_tmux_conf" "$no_reload" "$want_tui"; fi

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# txui — the Slack-style tmux app in tui/: click, right-click menus, rename,
+# new window / session / server, join, move, close, quick switcher.
+#
+# Runs tui/dist/txui (native build, `npm run build` in tui/) if it exists,
+# else `node tui/src/main.ts` (Node 24 or newer, after `npm install` in tui/).
+set -euo pipefail
+
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+tui="$(cd "$(dirname "$self")/../tui" && pwd)"
+
+if [ -x "$tui/dist/txui" ]; then exec "$tui/dist/txui" "$@"; fi
+
+die() { printf 'txui: %s\n' "$*" >&2; exit 1; }
+command -v node >/dev/null || die "node not found. Install Node 24 or newer."
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' \
+  || die "node $(node --version) is too old. txui needs Node 24 or newer."
+[ -d "$tui/node_modules/tui" ] || die "missing packages. Run: (cd '$tui' && npm install --omit=dev)"
+exec node "$tui/src/main.ts" "$@"
