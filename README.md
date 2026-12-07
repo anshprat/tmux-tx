@@ -67,6 +67,7 @@ The prefix is `Ctrl-s` on HexoKit servers and `Ctrl-b` in plain tmux.
 | `ctrl-n` | Create a new window in the selected window's session and folder, then go to it |
 | `ctrl-v` | Move the selected window's pane into your window, side by side (Vim's "vertical split") |
 | `ctrl-x` | Move the selected window's pane into your window, stacked (Vim's "horizontal split") |
+| `ctrl-t` | Move the selected window into your session, next to your window, then go to it (Vim's "tab": a tmux window is a tab) |
 | `ctrl-/` | Move the preview: side, bottom, hidden |
 | `ctrl-r` | Reload the list |
 | `Esc` | Close the picker |
@@ -80,6 +81,16 @@ About `ctrl-v` and `ctrl-x` (tmux `join-pane -h` and `-v`; the same keys as fzf.
   pane to another server.
 - It splits your pane, not the tx bar.
 - To move the pane back to its own window: click it, then press `prefix !`.
+
+About `ctrl-t` (tmux `move-window`):
+
+- It moves the whole window, with all its panes. The programs keep running.
+- The window leaves its old session. A session with no windows left ends.
+- It works only for a window on the server you are on.
+- To move a window back: go to a window in the old session, press `prefix j`,
+  select the window, then press `ctrl-t`.
+- To send the window you are in to another session without the picker, press
+  `prefix .` and type the session name and a colon, for example `SRE:`.
 
 ### In the left bar (`prefix b`, or `tx -s` in a terminal split)
 

@@ -22,6 +22,8 @@
 # In the picker:  enter = jump   ctrl-n = new window in the highlighted session
 #                 ctrl-v / ctrl-x = move the highlighted window's pane in here
 #                 as a split: side by side / stacked (as in Vim and fzf.vim)
+#                 ctrl-t = move the highlighted window into your session,
+#                 next to your window (a tmux window is a tab, as Vim ctrl-t)
 #                 ctrl-r = reload   ctrl-/ = move or hide the preview
 #
 # AGENT column:  ! waiting (on you)   ● active (working)   ○ idle
@@ -111,6 +113,18 @@ new_window() {
   jump "$srv" "$nwid"
 }
 
+# Expand a tmux format for the window and pane your terminal shows.
+# Not `display-message -p -c <client>`: -c only picks where a message shows.
+# Without -t, the format uses the pane named in TMUX_PANE, and a tmux server
+# keeps TMUX_PANE in its global environment if the shell that started it had
+# one (all HexoKit servers have TMUX_PANE=%0). Inside the prefix j popup that
+# is some other session's pane. list-clients expands each client's own window.
+client_fmt() {
+  if [ -z "${TX_CLIENT:-}" ]; then tmux display-message -p "$1"; return; fi
+  tmux list-clients -F "#{client_name}	$1" \
+    | awk -F'\t' -v c="$TX_CLIENT" '$1 == c { print substr($0, length($1) + 2); exit }'
+}
+
 # ctrl-v / ctrl-x in the picker: move the active pane of window <window_id>
 # into the window your terminal shows, as a split (tmux join-pane):
 # $3 = -h side by side (ctrl-v), -v stacked (ctrl-x). The program in it keeps
@@ -121,13 +135,34 @@ join_window() {
   if [ -z "${TMUX:-}" ]; then echo "tx: joining a window works inside tmux only"; return 0; fi
   cur="$(cur_server)"
   if [ "$srv" != "$cur" ]; then say "can only join windows from this server ($cur)"; return 0; fi
-  here="$(tmux display-message -p ${TX_CLIENT:+-c "$TX_CLIENT"} '#{window_id}')"
+  here="$(client_fmt '#{window_id}')"
+  if [ -z "$here" ]; then say "cannot find the window you are in"; return 0; fi
   if [ "$wid" = "$here" ]; then say "that is the window you are in"; return 0; fi
   # Split your pane, not the tx bar: "1" = active pane, "11" = active bar,
   # "0" = other pane. Take the active pane, else the first pane that is not the bar.
   dst="$(tmux list-panes -t "$here" -F '#{pane_active}#{@tx_sidebar} #{pane_id}' \
     | awk '$1 == "1" { a = $2 } $1 == "0" && !f { f = $2 } END { print (a ? a : f) }')"
   if ! out="$(tmux join-pane "$dir" -s "$wid" -t "$dst" 2>&1)"; then say "$out"; fi
+}
+
+# ctrl-t in the picker: move window <window_id> into the session your terminal
+# shows, right after your window, then go to it (tmux move-window). A tmux
+# window is a session's tab, so this matches ctrl-t (open in a tab) in Vim,
+# fzf.vim and Telescope. Same server only. The window leaves its old session;
+# a session with no windows left ends.
+move_window() {
+  local srv="$1" wid="$2" cur here at out
+  if [ -z "${TMUX:-}" ]; then echo "tx: moving a window works inside tmux only"; return 0; fi
+  cur="$(cur_server)"
+  if [ "$srv" != "$cur" ]; then say "can only move windows inside this server ($cur)"; return 0; fi
+  here="$(client_fmt '#{window_id}')"
+  if [ -z "$here" ]; then say "cannot find the window you are in"; return 0; fi
+  if [ "$wid" = "$here" ]; then say "that is the window you are in"; return 0; fi
+  # <session id>:<index>, not the window ID: a window linked into several
+  # sessions would let tmux pick the session.
+  at="$(client_fmt '#{session_id}:#{window_index}')"
+  if ! out="$(tmux move-window -a -s "$wid" -t "$at" 2>&1)"; then say "$out"; return 0; fi
+  jump "$srv" "$wid"
 }
 
 # --- New session / new server (prefix S / prefix N) ---------------------------
@@ -140,9 +175,7 @@ prompt_input() {
 }
 
 # Folder of the pane your terminal shows.
-client_dir() {
-  tmux display-message -p ${TX_CLIENT:+-c "$TX_CLIENT"} '#{pane_current_path}'
-}
+client_dir() { client_fmt '#{pane_current_path}'; }
 
 say() { tmux display-message ${TX_CLIENT:+-c "$TX_CLIENT"} "tx: $*"; }
 
@@ -477,12 +510,12 @@ waiting="$(list | awk -F'\t' '$4 ~ /^waiting:/' | wc -l | tr -d ' ')"
 pick="$(
   list | fzf --ansi --delimiter="$TAB" --with-nth=3 --no-sort --layout=reverse \
     --prompt='tx> ' --header-lines=1 \
-    --header="$waiting waiting  ·  enter: jump  ctrl-n: new window here  ctrl-v/ctrl-x: join here side by side/stacked  ctrl-r: reload  ctrl-/: move preview" \
+    --header="$waiting waiting  ·  enter: jump  ctrl-n: new window here  ctrl-v/ctrl-x: join here side by side/stacked  ctrl-t: move window here  ctrl-r: reload  ctrl-/: move preview" \
     --preview='tmux -L {1} capture-pane -e -p -t {2}' \
     --preview-window='right,45%,follow,border-left,<170(down,45%,follow,border-top)' \
     --bind="ctrl-r:reload($SELF --list-raw)" \
     --bind='ctrl-/:change-preview-window(right,45%,follow,border-left|down,45%,follow,border-top|hidden)' \
-    --expect=ctrl-n,ctrl-v,ctrl-x
+    --expect=ctrl-n,ctrl-v,ctrl-x,ctrl-t
 )" || exit 0
 
 # --expect prints the key on line 1 (empty for Enter) and the row on line 2.
@@ -497,5 +530,6 @@ case "$key" in
   ctrl-n) new_window "$srv" "$wid" ;;
   ctrl-v) join_window "$srv" "$wid" -h ;;
   ctrl-x) join_window "$srv" "$wid" -v ;;
+  ctrl-t) move_window "$srv" "$wid" ;;
   *) jump "$srv" "$wid" ;;
 esac
