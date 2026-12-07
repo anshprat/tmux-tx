@@ -1,0 +1,19 @@
+.{
+    .name = .txn,
+    .fingerprint = 0xe155a63f4343b37e,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        // scripts/native.sh copies the SDK out of node_modules into .sdk/
+        // (Node will not strip types from .ts files under node_modules).
+        .native_sdk = .{ .path = ".sdk" },
+        // libghostty-vt: the terminal emulator behind <terminal>, the same
+        // lazy pin as the SDK's workbench example.
+        .ghostty = .{
+            .url = "https://github.com/ghostty-org/ghostty/archive/7aa9591746ffa4d2eee458960c76554352832595.tar.gz",
+            .hash = "ghostty-1.3.2-dev-5UdBC-edJAVXTdYsgHOzIqgAI7hE8VqpmriEi8zgufw2",
+            .lazy = true,
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "assets", "app.zon", "README.md" },
+}

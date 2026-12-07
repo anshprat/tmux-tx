@@ -1,0 +1,19 @@
+{
+  "name": "txn",
+  "version": "0.1.0",
+  "private": true,
+  "description": "tx as a native desktop app (Native SDK): every tmux server, session and window, with a live terminal",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "sh scripts/native.sh check",
+    "build": "sh scripts/native.sh build --yes",
+    "dev": "sh scripts/native.sh dev --yes",
+    "test": "sh scripts/native.sh test --yes"
+  },
+  "devDependencies": {
+    "@native-sdk/cli": "0.11.1"
+  }
+}
