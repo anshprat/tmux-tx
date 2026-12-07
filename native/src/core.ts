@@ -9,6 +9,13 @@
 // session shares the windows but has its own current window, so the app
 // can show any window while every other tmux client stays where it is.
 // When the app closes the terminal, tmux removes the hidden session.
+//
+// Scrolling: tmux normally draws on the terminal's alternate screen, which
+// keeps no history, so the wheel had nothing to scroll. The terminal runs
+// tmux with TERM=txn-256color (xterm-256color without the alternate
+// screen) and first prints the window's tmux history. The wheel then
+// scrolls that history, and lines tmux scrolls later add to it. Each window
+// gets a fresh terminal, so the history always belongs to the shown window.
 
 import { Cmd, Sub, asciiBytes, utf8Bytes } from "@native-sdk/core";
 import { type TerminalState } from "@native-sdk/core/events";
@@ -68,6 +75,8 @@ export interface Model {
   readonly status: Bytes;
   readonly statusError: boolean;
   readonly scrollback: number;
+  readonly termCols: number; // the terminal grid, as the runtime last reported it
+  readonly termRows: number;
   readonly split: number;
   readonly dialog: Dialog;
   readonly act: Target; // what the open dialog acts on
@@ -90,8 +99,6 @@ export type Msg =
   | { readonly kind: "next_waiting" }
   | { readonly kind: "toggle_server"; readonly index: number } // fold/unfold the server of window `index`
   | { readonly kind: "toggle_session"; readonly index: number } // fold/unfold its session
-  | { readonly kind: "switched"; readonly code: number; readonly output: Bytes }
-  | { readonly kind: "switch_err"; readonly reason: Bytes }
   | {
       readonly kind: "term";
       readonly key: Bytes;
@@ -132,8 +139,6 @@ export const viewUnbound = [
   "listed",
   "list_err",
   "next_waiting",
-  "switched",
-  "switch_err",
   "term",
   "new_window_here",
   "open_palette",
@@ -159,6 +164,8 @@ export const viewUnbound = [
   "hint",
   "seen",
   "collapsed",
+  "termCols",
+  "termRows",
 ] as const;
 
 /** Menu and shortcut commands (app.zon) as messages. */
@@ -195,6 +202,8 @@ export function initialModel(): Model | [Model, Cmd<Msg>] {
     status: utf8Bytes("Reading tmux servers…"),
     statusError: false,
     scrollback: 0,
+    termCols: 120,
+    termRows: 36,
     split: Math.fround(0.24),
     dialog: "none",
     act: NONE,
@@ -234,15 +243,23 @@ function listArgv(): Bytes[] {
   );
 }
 
-/** The terminal: a hidden session grouped with the window's session, attached in the pty. */
-function attachArgv(t: Target, group: Bytes): Bytes[] {
-  const script = asciiBytes('exec tmux -L "$1" new-session -t "$2" -s "$4" \\; set-option destroy-unattached on \\; select-window -t "$4:$3"');
-  return [...sh(script), t.server, t.sessionId, t.id, group];
-}
+// xterm-256color without the alternate screen (smcup/rmcup), with true
+// colour. The attach script compiles it into ~/.terminfo once.
+const TERMINFO_SRC = "txn-256color|tmux-tx native view,\\n\\tsmcup@, rmcup@, Tc, RGB, use=xterm-256color,\\n";
+const HISTORY_LINES = 3000;
 
-/** Switch the terminal's hidden session to another window of the same session. */
-function selectArgv(t: Target, group: Bytes): Bytes[] {
-  return [...sh(asciiBytes('tmux -L "$1" select-window -t "$2:$3"')), t.server, group, t.id];
+/**
+ * The terminal: print the window's tmux history, then attach through a
+ * hidden session grouped with the window's session.
+ */
+function attachArgv(t: Target, group: Bytes): Bytes[] {
+  const script = concat([
+    asciiBytes(`infocmp txn-256color >/dev/null 2>&1 || { f=$(mktemp) && printf '${TERMINFO_SRC}' > "$f" && mkdir -p "$HOME/.terminfo" && tic -x -o "$HOME/.terminfo" "$f"; rm -f "$f"; } >/dev/null 2>&1; `),
+    asciiBytes("infocmp txn-256color >/dev/null 2>&1 && export TERM=txn-256color; "),
+    asciiBytes(`tmux -L "$1" capture-pane -p -e -J -S -${HISTORY_LINES} -t "$3" 2>/dev/null; printf '\\033[0m'; `),
+    asciiBytes('exec tmux -L "$1" new-session -t "$2" -s "$4" \\; set-option destroy-unattached on \\; select-window -t "$4:$3"'),
+  ]);
+  return [...sh(script), t.server, t.sessionId, t.id, group];
 }
 
 // New windows and sessions print "server<TAB>$session<TAB>@window" so the app
@@ -389,7 +406,6 @@ export type Fx =
   | { readonly kind: "none" }
   | { readonly kind: "list" }
   | { readonly kind: "attach" } // start the terminal on model.shown, in model.group
-  | { readonly kind: "switch" } // select model.shown in the running terminal
   | { readonly kind: "stop" } // kill the terminal; model.pending attaches after
   | { readonly kind: "run"; readonly argv: readonly Bytes[] } // a tmux action; then list again
   | { readonly kind: "create"; readonly argv: readonly Bytes[] } // like run, and show what it made
@@ -417,11 +433,13 @@ function startTerm(model: Model, t: Target): Step {
   return { model: { ...model, seq, group, term: "live", shown: t, pending: NONE }, fx: { kind: "attach" } };
 }
 
-/** Show `t`: switch windows in place, or restart the terminal on another session. */
+/**
+ * Show `t`. Another window restarts the terminal, so the scrollback holds
+ * that window's history and not the last one's.
+ */
 function showIn(model: Model, t: Target): Step {
-  if (model.term === "live" && eq(model.shown.server, t.server) && eq(model.shown.sessionId, t.sessionId)) {
-    if (eq(model.shown.id, t.id)) return stay(model);
-    return { model: { ...model, shown: t }, fx: { kind: "switch" } };
+  if (model.term === "live" && eq(model.shown.server, t.server) && eq(model.shown.sessionId, t.sessionId) && eq(model.shown.id, t.id)) {
+    return stay(model);
   }
   if (model.term === "live") return { model: { ...model, term: "stopping", pending: t }, fx: { kind: "stop" } };
   if (model.term === "stopping") return stay({ ...model, pending: t });
@@ -612,20 +630,21 @@ function step(model: Model, msg: Msg): Step {
       if (w === null) return stay({ ...model, status: utf8Bytes("Nothing is waiting on you."), statusError: false });
       return select(model, w);
     }
-    case "switched":
-      // A float compare keeps code an f64: scriptc 0.11.1 cannot prove its own
-      // facade for an i64 number_bytes field (SC4022).
-      if (msg.code > -0.5 && msg.code < 0.5) return stay(model);
-      return failed(model, msg.output);
-    case "switch_err":
-      return failed(model, msg.reason);
     case "term":
       if (msg.state === "output") return stay(model);
       // The terminal exited: we stopped it to show another session, or tmux ended.
       if (!isNone(model.pending)) return startTerm({ ...model, term: "off" }, model.pending);
       return stay({ ...model, term: "off", shown: NONE, status: utf8Bytes("The terminal closed. Click a window to open it again."), statusError: false });
-    case "term_state":
-      return stay({ ...model, scrollback: msg.state.scrollback >>> 0 });
+    case "term_state": {
+      // The runtime sizes the grid from the layout and resizes the running
+      // pty. A new pty starts at the size we pass, and the runtime does not
+      // resize it again while the grid keeps its size, so keep that size.
+      const c = msg.state.cols;
+      const r = msg.state.rows;
+      const termCols = c >= 2 && c <= 1000 ? Math.trunc(c) : model.termCols;
+      const termRows = r >= 2 && r <= 1000 ? Math.trunc(r) : model.termRows;
+      return stay({ ...model, scrollback: msg.state.scrollback >>> 0, termCols, termRows });
+    }
     case "split_resized":
       return stay({ ...model, split: Math.fround(msg.fraction) });
     case "new_window": {
@@ -694,9 +713,7 @@ export function update(model: Model, msg: Msg): Model | [Model, Cmd<Msg>] {
     case "list":
       return [m, Cmd.spawn(listArgv(), { collect: true, exit: "listed", err: "list_err" })];
     case "attach":
-      return [m, Cmd.ptySpawn(attachArgv(m.shown, m.group), { key: "term", event: "term", cols: 120, rows: 36 })];
-    case "switch":
-      return [m, Cmd.spawn(selectArgv(m.shown, m.group), { collect: true, exit: "switched", err: "switch_err" })];
+      return [m, Cmd.ptySpawn(attachArgv(m.shown, m.group), { key: "term", event: "term", cols: m.termCols, rows: m.termRows })];
     case "stop":
       return [m, Cmd.ptyKill("term")];
     case "run":
