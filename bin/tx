@@ -111,6 +111,18 @@ new_window() {
   jump "$srv" "$nwid"
 }
 
+# Expand a tmux format for the window and pane your terminal shows.
+# Not `display-message -p -c <client>`: -c only picks where a message shows.
+# Without -t, the format uses the pane named in TMUX_PANE, and a tmux server
+# keeps TMUX_PANE in its global environment if the shell that started it had
+# one (all HexoKit servers have TMUX_PANE=%0). Inside the prefix j popup that
+# is some other session's pane. list-clients expands each client's own window.
+client_fmt() {
+  if [ -z "${TX_CLIENT:-}" ]; then tmux display-message -p "$1"; return; fi
+  tmux list-clients -F "#{client_name}	$1" \
+    | awk -F'\t' -v c="$TX_CLIENT" '$1 == c { print substr($0, length($1) + 2); exit }'
+}
+
 # ctrl-v / ctrl-x in the picker: move the active pane of window <window_id>
 # into the window your terminal shows, as a split (tmux join-pane):
 # $3 = -h side by side (ctrl-v), -v stacked (ctrl-x). The program in it keeps
@@ -121,7 +133,8 @@ join_window() {
   if [ -z "${TMUX:-}" ]; then echo "tx: joining a window works inside tmux only"; return 0; fi
   cur="$(cur_server)"
   if [ "$srv" != "$cur" ]; then say "can only join windows from this server ($cur)"; return 0; fi
-  here="$(tmux display-message -p ${TX_CLIENT:+-c "$TX_CLIENT"} '#{window_id}')"
+  here="$(client_fmt '#{window_id}')"
+  if [ -z "$here" ]; then say "cannot find the window you are in"; return 0; fi
   if [ "$wid" = "$here" ]; then say "that is the window you are in"; return 0; fi
   # Split your pane, not the tx bar: "1" = active pane, "11" = active bar,
   # "0" = other pane. Take the active pane, else the first pane that is not the bar.
@@ -140,9 +153,7 @@ prompt_input() {
 }
 
 # Folder of the pane your terminal shows.
-client_dir() {
-  tmux display-message -p ${TX_CLIENT:+-c "$TX_CLIENT"} '#{pane_current_path}'
-}
+client_dir() { client_fmt '#{pane_current_path}'; }
 
 say() { tmux display-message ${TX_CLIENT:+-c "$TX_CLIENT"} "tx: $*"; }
 
