@@ -10,12 +10,14 @@
 // can show any window while every other tmux client stays where it is.
 // When the app closes the terminal, tmux removes the hidden session.
 //
-// Scrolling: tmux normally draws on the terminal's alternate screen, which
-// keeps no history, so the wheel had nothing to scroll. The terminal runs
-// tmux with TERM=txn-256color (xterm-256color without the alternate
-// screen) and first prints the window's tmux history. The wheel then
-// scrolls that history, and lines tmux scrolls later add to it. Each window
-// gets a fresh terminal, so the history always belongs to the shown window.
+// Scrolling. With tmux `mouse on` (the usual case), the terminal sends the
+// wheel to tmux, as any terminal does, and tmux scrolls its whole history in
+// copy mode. Native SDK 0.11.1 does not do that by itself:
+// patches/sdk-terminal-wheel.patch adds it. With `mouse off`, the wheel
+// scrolls the terminal's own history. For that case the terminal first
+// prints the window's last lines, and runs tmux with TERM=txn-256color
+// (xterm-256color without the alternate screen, which keeps no history).
+// Each window gets a fresh terminal, so that history belongs to the window.
 
 import { Cmd, Sub, asciiBytes, utf8Bytes } from "@native-sdk/core";
 import { type TerminalState } from "@native-sdk/core/events";
@@ -249,14 +251,14 @@ const TERMINFO_SRC = "txn-256color|tmux-tx native view,\\n\\tsmcup@, rmcup@, Tc,
 const HISTORY_LINES = 3000;
 
 /**
- * The terminal: print the window's tmux history, then attach through a
- * hidden session grouped with the window's session.
+ * The terminal: with tmux `mouse off`, print the window's tmux history.
+ * Then attach through a hidden session grouped with the window's session.
  */
 function attachArgv(t: Target, group: Bytes): Bytes[] {
   const script = concat([
     asciiBytes(`infocmp txn-256color >/dev/null 2>&1 || { f=$(mktemp) && printf '${TERMINFO_SRC}' > "$f" && mkdir -p "$HOME/.terminfo" && tic -x -o "$HOME/.terminfo" "$f"; rm -f "$f"; } >/dev/null 2>&1; `),
     asciiBytes("infocmp txn-256color >/dev/null 2>&1 && export TERM=txn-256color; "),
-    asciiBytes(`tmux -L "$1" capture-pane -p -e -J -S -${HISTORY_LINES} -t "$3" 2>/dev/null; printf '\\033[0m'; `),
+    asciiBytes(`[ "$(tmux -L "$1" display -p -t "$3" '#{mouse}' 2>/dev/null)" = 1 ] || { tmux -L "$1" capture-pane -p -e -J -S -${HISTORY_LINES} -t "$3" 2>/dev/null; printf '\\033[0m'; }; `),
     asciiBytes('exec tmux -L "$1" new-session -t "$2" -s "$4" \\; set-option destroy-unattached on \\; select-window -t "$4:$3"'),
   ]);
   return [...sh(script), t.server, t.sessionId, t.id, group];
