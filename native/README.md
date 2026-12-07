@@ -49,7 +49,14 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
 
 ## Scrolling and size
 
-- Scroll with the wheel or trackpad to see the window's earlier output.
+- With tmux `mouse on` (the default in tx), the wheel and trackpad go to
+  tmux, as in any terminal. tmux scrolls the whole window history in copy
+  mode, back to the first line. Scroll down to the end, or press `q`, to
+  leave copy mode.
+  - Native SDK 0.11.1 does not send the wheel to the program. The patch
+    `patches/sdk-terminal-wheel.patch` adds it. `scripts/native.sh` applies
+    it to the SDK copy in `.sdk/`, and stops if it no longer applies.
+- With tmux `mouse off`, the wheel scrolls the terminal's own history:
   - Before it attaches, the terminal prints the last 3000 lines of the
     window's tmux history (`capture-pane`).
   - tmux runs with `TERM=txn-256color`: `xterm-256color` without the
@@ -58,7 +65,9 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
   - The first attach compiles `txn-256color` into `~/.terminfo` with `tic`.
     If that fails, tmux runs with the normal `xterm-256color` and the
     history shows only the first screen.
-- Typing scrolls back to the bottom.
+  - The SDK keeps about 1 MB of terminal history, so the oldest lines can
+    drop out.
+  - Typing scrolls back to the bottom.
 - The terminal fills its area. The runtime resizes the running terminal when
   the window changes size. A new terminal starts at the last grid size the
   runtime reported.
@@ -130,8 +139,9 @@ Things that cost time and are not obvious from the docs:
   size when a new pty reuses the key. It sends `ptyResize` only when the
   layout size changes. So start a new pty at the size the last `on-terminal`
   state reported, not at a fixed size.
-- `<terminal>` scrolls only the emulator's own history on the wheel. It does
-  not send mouse wheel events to the program, so tmux on the alternate
-  screen does not scroll.
+- `<terminal>` scrolls only the emulator's own history on the wheel (about
+  1 MB, `max_scrollback = 1_000_000` bytes). It does not send wheel events
+  to a program that turned on mouse reporting. We patch that (see
+  "Scrolling and size").
 - `tmux … -P -F "\t"` prints a backslash and a `t`. The scripts use a real tab
   (`T=$(printf '\t')`).

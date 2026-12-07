@@ -8,6 +8,10 @@
 #      point the CLI at it (NATIVE_SDK_PATH). build.zig.zon uses .sdk too.
 #   2. The terminal build runs `zig env` from PATH. Put the Zig the CLI
 #      downloads (~/.native/toolchains) on PATH.
+#
+# The copy in .sdk/ also gets our SDK patches (patches/*.patch). A new SDK
+# version or a changed patch makes a fresh copy. A patch that no longer
+# applies stops the build.
 set -e
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cli="$here/node_modules/@native-sdk/cli"
@@ -16,11 +20,20 @@ if [ ! -d "$cli" ]; then
   exit 1
 fi
 version="$(node -p "require('$cli/package.json').version")"
-if [ "$(cat "$here/.sdk/.version" 2>/dev/null)" != "$version" ]; then
+stamp="$version $(cat "$here"/patches/*.patch 2>/dev/null | shasum | cut -c1-12)"
+if [ "$(cat "$here/.sdk/.version" 2>/dev/null)" != "$stamp" ]; then
   rm -rf "$here/.sdk"
   mkdir -p "$here/.sdk"
   (cd "$cli" && tar cf - --exclude node_modules .) | (cd "$here/.sdk" && tar xf -)
-  echo "$version" > "$here/.sdk/.version"
+  for p in "$here"/patches/*.patch; do
+    [ -f "$p" ] || continue
+    if ! patch -d "$here/.sdk" -p1 --forward --quiet < "$p"; then
+      echo "native.sh: $p does not apply to Native SDK $version" >&2
+      rm -rf "$here/.sdk"
+      exit 1
+    fi
+  done
+  echo "$stamp" > "$here/.sdk/.version"
 fi
 bin="$(ls -d "$here"/node_modules/@native-sdk/cli-*/bin/native 2>/dev/null | head -1)"
 if [ -z "$bin" ]; then
