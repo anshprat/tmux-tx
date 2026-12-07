@@ -71,15 +71,26 @@ test("opens the waiting window first, through a hidden grouped session", async (
   }
 });
 
-test("a window in the same session switches with select-window", async () => {
+test("another window in the same session restarts the terminal", async () => {
   const { app, snap: first } = await listed();
   try {
+    // A fresh terminal prints that window's history, so the wheel scrolls it.
     const snap = await app.click(findWidget(first, { role: "listitem", name: "0 editor" }));
     assert.equal(target(snap, "sel"), "alpha:$0:@0");
-    assert.equal(snap.model.term, "live");
-    const sw = spawnWith(snap, "select-window");
-    assert.ok(sw, "select-window spawned");
-    assert.match(argvText(sw), /alpha \$0 @0|alpha.*@0/);
+    assert.equal(snap.model.term, "stopping");
+    assert.equal(target(snap, "pending"), "alpha:$0:@0");
+    assert.ok(!spawnWith(snap, "select-window"), "no in-place switch");
+  } finally {
+    await app.close();
+  }
+});
+
+test("the model keeps the grid the runtime laid out, for the next start", async () => {
+  const { app, snap } = await listed();
+  try {
+    // A restarted pty starts at this size; the 120x36 default would stick.
+    assert.notDeepEqual([snap.model.termCols, snap.model.termRows], [120, 36]);
+    assert.ok(Number(snap.model.termCols) >= 2 && Number(snap.model.termRows) >= 2);
   } finally {
     await app.close();
   }
@@ -182,8 +193,8 @@ test("a new window opens in the terminal once tmux lists it", async () => {
     const list = spawnWith(snap, "list-windows");
     assert.ok(list);
     snap = await app.spawnExit(list.key, 0, "exited", enc.encode(LIST + line("alpha", "$0", "work", "@7", 2, "zsh") + "\n"));
-    assert.equal(target(snap, "shown"), "alpha:$0:@7");
-    assert.ok(spawnWith(snap, "select-window"), "same session: switched in place");
+    assert.equal(target(snap, "sel"), "alpha:$0:@7");
+    assert.equal(target(snap, "pending"), "alpha:$0:@7", "the terminal restarts on the new window");
   } finally {
     await app.close();
   }

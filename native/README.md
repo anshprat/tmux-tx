@@ -37,9 +37,8 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
   set-option destroy-unattached on \; select-window -t _txn-…:@WINDOW
 ```
 
-- Another window in the same session: `select-window` on the hidden session.
-- A window in another session or server: the app stops the terminal and
-  attaches again.
+- Another window: the app stops the terminal and attaches again. A fresh
+  terminal keeps the scroll history of the window it shows.
 - When the app or terminal closes, tmux removes the `_txn-` session.
 - Sessions that start with `_` are hidden (HexoKit's `_rk-ctl`, our `_txn-…`).
   `tx` hides `_txn-` sessions too.
@@ -47,6 +46,22 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
   stays with your real terminal and does not follow the window txn shows.
   You still see the bar in txn when your terminal shows the same window,
   because the bar is a real pane of that window.
+
+## Scrolling and size
+
+- Scroll with the wheel or trackpad to see the window's earlier output.
+  - Before it attaches, the terminal prints the last 3000 lines of the
+    window's tmux history (`capture-pane`).
+  - tmux runs with `TERM=txn-256color`: `xterm-256color` without the
+    alternate screen, with true colour. So the lines tmux scrolls later also
+    stay in the history.
+  - The first attach compiles `txn-256color` into `~/.terminfo` with `tic`.
+    If that fails, tmux runs with the normal `xterm-256color` and the
+    history shows only the first screen.
+- Typing scrolls back to the bottom.
+- The terminal fills its area. The runtime resizes the running terminal when
+  the window changes size. A new terminal starts at the last grid size the
+  runtime reported.
 
 ## Keys and actions
 
@@ -111,5 +126,12 @@ Things that cost time and are not obvious from the docs:
   An integer compare makes the SDK's own generated facade fail SC4022.
 - `windows[0] ?? null` traps at runtime when the array is empty. Use a loop.
 - The bundled font has no `⌘`. Write "Cmd+K".
+- The runtime keeps one terminal emulator per pty key, and keeps its grid
+  size when a new pty reuses the key. It sends `ptyResize` only when the
+  layout size changes. So start a new pty at the size the last `on-terminal`
+  state reported, not at a fixed size.
+- `<terminal>` scrolls only the emulator's own history on the wheel. It does
+  not send mouse wheel events to the program, so tmux on the alternate
+  screen does not scroll.
 - `tmux … -P -F "\t"` prints a backslash and a `t`. The scripts use a real tab
   (`T=$(printf '\t')`).
