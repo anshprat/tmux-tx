@@ -16,10 +16,18 @@
           <list label="Windows" role="list">
             <for each="rows" as="r" key="key">
               <if test="{r.isServer}">
-                <row key="{r.key}" height="34" padding="10" gap="8" cross="center" on-press="pick:{r.index}" label="{r.label}">
+                <!-- Click folds or unfolds the server; a folded server shows its session count. -->
+                <row key="{r.key}" height="34" padding="8" gap="6" cross="center" on-press="toggle_server:{r.index}" label="{r.label}">
+                  <if test="{r.open}">
+                    <icon name="chevron-down" width="12" height="12" foreground="text_muted" />
+                  </if>
+                  <else>
+                    <icon name="chevron-right" width="12" height="12" foreground="text_muted" />
+                  </else>
                   <text grow="1" wrap="false">{r.label}</text>
+                  <text size="sm" foreground="text_muted" wrap="false">{r.meta}</text>
                   <if test="{r.waiting}">
-                    <badge variant="destructive">{r.meta}</badge>
+                    <badge variant="destructive">{r.badge}</badge>
                   </if>
                   <context-menu>
                     <menu-item on-press="ask_new_session:{r.index}">New session…</menu-item>
@@ -27,8 +35,20 @@
                 </row>
               </if>
               <if test="{r.isSession}">
-                <row key="{r.key}" height="24" padding="10" cross="center" on-press="pick:{r.index}" label="{r.label}">
-                  <text size="sm" foreground="text_muted" wrap="false">{r.label}</text>
+                <!-- Click folds or unfolds the session; a folded session shows its window count and waiting badge. -->
+                <row key="{r.key}" height="26" padding="8" gap="6" cross="center" on-press="toggle_session:{r.index}" label="{r.label}">
+                  <spacer width="8" />
+                  <if test="{r.open}">
+                    <icon name="chevron-down" width="10" height="10" foreground="text_muted" />
+                  </if>
+                  <else>
+                    <icon name="chevron-right" width="10" height="10" foreground="text_muted" />
+                  </else>
+                  <text size="sm" foreground="text_muted" grow="1" wrap="false">{r.label}</text>
+                  <text size="sm" foreground="text_muted" wrap="false">{r.meta}</text>
+                  <if test="{r.waiting}">
+                    <badge variant="destructive">{r.badge}</badge>
+                  </if>
                   <context-menu>
                     <menu-item on-press="new_window:{r.index}">New window</menu-item>
                     <menu-item on-press="ask_rename_session:{r.index}">Rename session…</menu-item>
@@ -39,6 +59,7 @@
               </if>
               <if test="{r.isWindow}">
                 <list-item key="{r.key}" height="28" padding="8" gap="8" cross="center" selected="{r.selected}" on-press="pick:{r.index}" role="listitem" label="{r.label}">
+                  <spacer width="14" />
                   <if test="{r.waiting}">
                     <text width="14" foreground="warning">{r.glyph}</text>
                   </if>

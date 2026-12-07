@@ -43,11 +43,16 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
 - When the app or terminal closes, tmux removes the `_txn-` session.
 - Sessions that start with `_` are hidden (HexoKit's `_rk-ctl`, our `_txn-…`).
   `tx` hides `_txn-` sessions too.
+- `tx` ignores txn's terminal when it looks for "your terminal": the tx bar
+  stays with your real terminal and does not follow the window txn shows.
+  You still see the bar in txn when your terminal shows the same window,
+  because the bar is a real pane of that window.
 
 ## Keys and actions
 
 | Action | How |
 | --- | --- |
+| Fold or unfold a server or session | Click its row (a folded row shows counts and a waiting badge) |
 | Find a window | Cmd+K, or **Find** |
 | Next window waiting on you | Cmd+J |
 | New window in the current session | Cmd+T, or **+ Window** |
@@ -74,6 +79,8 @@ Kill actions ask first. The dialog names the window or session it will kill.
 7. OS notification when a window starts waiting on you (not for the window
    on screen, and not for windows already waiting at start).
 8. Window note (`@rk_win_note`) in the header.
+9. Folding servers and sessions in the sidebar. Opening a window (palette,
+   Cmd+J, new window) unfolds its group. Folding is not saved across restarts yet.
 
 ### Not yet (next)
 

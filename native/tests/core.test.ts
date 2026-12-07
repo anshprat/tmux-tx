@@ -233,3 +233,49 @@ test("a window that starts waiting is recorded once for the alert", async () => 
     await app.close();
   }
 });
+
+// --- Folding ------------------------------------------------------------------
+
+function items(snap: NativeSnapshot): string[] {
+  return snap.widgets.filter(w => w.role === "listitem").map(w => w.name);
+}
+
+test("a click folds a session: its windows hide, the row shows counts", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    let snap = await app.click(findWidget(first, { role: "group", name: "work" }));
+    assert.deepEqual(items(snap), ["0 todo", "0 logs"]);
+    assert.ok(snap.widgets.some(w => w.name === "2 windows"));
+    assert.ok(snap.widgets.filter(w => w.name === "1 waiting").length === 2, "server badge + folded session badge");
+    assert.equal(target(snap, "sel"), "alpha:$0:@1", "folding does not change the selection");
+    snap = await app.click(findWidget(snap, { role: "group", name: "work" }));
+    assert.deepEqual(items(snap), ["0 editor", "1 agent", "0 todo", "0 logs"]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a click folds a server: its sessions hide too", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    const snap = await app.click(findWidget(first, { role: "group", name: "alpha" }));
+    assert.deepEqual(items(snap), ["0 logs"]);
+    assert.ok(!snap.widgets.some(w => w.name === "work" || w.name === "notes"));
+    assert.ok(snap.widgets.some(w => w.name === "2 sessions"));
+  } finally {
+    await app.close();
+  }
+});
+
+test("opening a window in a folded group unfolds it", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    let snap = await app.click(findWidget(first, { role: "group", name: "alpha" }));
+    snap = await app.click(findWidget(snap, { role: "listitem", name: "0 logs" }));
+    snap = await app.menu("txn.next_waiting");
+    assert.equal(target(snap, "sel"), "alpha:$0:@1");
+    assert.deepEqual(items(snap), ["0 editor", "1 agent", "0 todo", "0 logs"]);
+  } finally {
+    await app.close();
+  }
+});

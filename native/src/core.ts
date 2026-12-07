@@ -75,6 +75,7 @@ export interface Model {
   readonly field: TextEditState; // the dialog's text field
   readonly hint: Bytes; // why the dialog cannot confirm yet
   readonly seen: readonly Bytes[]; // "server\t@id" of windows already waiting (no repeat alerts)
+  readonly collapsed: readonly Bytes[]; // folded sidebar groups: serverKey / sessionKey
 }
 
 export type Msg =
@@ -87,6 +88,8 @@ export type Msg =
   | { readonly kind: "pick"; readonly index: number }
   | { readonly kind: "pick_close"; readonly index: number } // from the palette
   | { readonly kind: "next_waiting" }
+  | { readonly kind: "toggle_server"; readonly index: number } // fold/unfold the server of window `index`
+  | { readonly kind: "toggle_session"; readonly index: number } // fold/unfold its session
   | { readonly kind: "switched"; readonly code: number; readonly output: Bytes }
   | { readonly kind: "switch_err"; readonly reason: Bytes }
   | {
@@ -155,6 +158,7 @@ export const viewUnbound = [
   "field",
   "hint",
   "seen",
+  "collapsed",
 ] as const;
 
 /** Menu and shortcut commands (app.zon) as messages. */
@@ -198,6 +202,7 @@ export function initialModel(): Model | [Model, Cmd<Msg>] {
     field: fieldOf(new Uint8Array(0)),
     hint: new Uint8Array(0),
     seen: [],
+    collapsed: [],
   };
   return [model, Cmd.batch([Cmd.now("booted"), Cmd.spawn(listArgv(), { collect: true, exit: "listed", err: "list_err" })])];
 }
@@ -423,9 +428,28 @@ function showIn(model: Model, t: Target): Step {
   return startTerm(model, t);
 }
 
+// Sidebar folding. Keys survive refreshes because they use names and ids.
+function serverKey(w: Win): Bytes {
+  return concat([asciiBytes("S\t"), w.server]);
+}
+function sessionKey(w: Win): Bytes {
+  return concat([asciiBytes("s\t"), w.server, asciiBytes("\t"), w.sessionId]);
+}
+function without(keys: readonly Bytes[], key: Bytes): Bytes[] {
+  const out: Bytes[] = [];
+  for (const k of keys) if (!eq(k, key)) out.push(k);
+  return out;
+}
+function toggled(keys: readonly Bytes[], key: Bytes): Bytes[] {
+  if (!hasKey(keys, key)) return [...keys, key];
+  return without(keys, key);
+}
+
+/** Select and show `w`, and unfold its server and session so the row is visible. */
 function select(model: Model, w: Win): Step {
   const t = targetOf(w);
-  return showIn({ ...model, sel: t, status: new Uint8Array(0), statusError: false }, t);
+  const collapsed = without(without(model.collapsed, serverKey(w)), sessionKey(w));
+  return showIn({ ...model, sel: t, collapsed, status: new Uint8Array(0), statusError: false }, t);
 }
 
 /** The window to show when nothing is selected: the first one waiting on you, else the first. */
@@ -575,6 +599,14 @@ function step(model: Model, msg: Msg): Step {
       const w = winAt(model, msg.index);
       return w === null ? stay(closed(model)) : select(closed(model), w);
     }
+    case "toggle_server": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : stay({ ...model, collapsed: toggled(model.collapsed, serverKey(w)) });
+    }
+    case "toggle_session": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : stay({ ...model, collapsed: toggled(model.collapsed, sessionKey(w)) });
+    }
     case "next_waiting": {
       const w = nextWaiting(model);
       if (w === null) return stay({ ...model, status: utf8Bytes("Nothing is waiting on you."), statusError: false });
@@ -682,8 +714,10 @@ export interface Row {
   readonly key: number;
   readonly index: number; // into model.windows: the window, or the first window of the session/server
   readonly label: Bytes;
-  readonly meta: Bytes;
+  readonly meta: Bytes; // muted text at the end of the row
+  readonly badge: Bytes; // "N waiting" on server and session rows
   readonly glyph: Bytes;
+  readonly open: boolean; // server and session rows: unfolded
   readonly isServer: boolean;
   readonly isSession: boolean;
   readonly isWindow: boolean;
@@ -699,65 +733,105 @@ function glyphOf(a: Agent): Bytes {
   return utf8Bytes(" ");
 }
 
-function waitingOn(windows: readonly Win[], server: Bytes): number {
-  let n = 0;
-  for (const w of windows) if (w.agent === "waiting" && eq(w.server, server)) n++;
-  return n;
+/** Waiting windows and sessions on `w`'s server; waiting windows and all windows in its session. */
+interface Counts {
+  readonly serverWaiting: number;
+  readonly serverSessions: number;
+  readonly sessionWaiting: number;
+  readonly sessionWindows: number;
+}
+function counts(windows: readonly Win[], w: Win): Counts {
+  let serverWaiting = 0;
+  let serverSessions = 0;
+  let sessionWaiting = 0;
+  let sessionWindows = 0;
+  let last: Bytes = new Uint8Array(0);
+  for (const v of windows) {
+    if (!eq(v.server, w.server)) continue;
+    if (v.agent === "waiting") serverWaiting = serverWaiting < 100000 ? serverWaiting + 1 : serverWaiting;
+    if (!eq(v.sessionId, last)) {
+      last = v.sessionId;
+      serverSessions = serverSessions < 100000 ? serverSessions + 1 : serverSessions;
+    }
+    if (!eq(v.sessionId, w.sessionId)) continue;
+    sessionWindows = sessionWindows < 100000 ? sessionWindows + 1 : sessionWindows;
+    if (v.agent === "waiting") sessionWaiting = sessionWaiting < 100000 ? sessionWaiting + 1 : sessionWaiting;
+  }
+  return { serverWaiting, serverSessions, sessionWaiting, sessionWindows };
 }
 
-/** The sidebar: a server row, then each session row with its windows. */
+function plural(n: number, one: string, many: string): Bytes {
+  return utf8Bytes(n === 1 ? `1 ${one}` : `${n} ${many}`);
+}
+
+/** The sidebar: a server row, then each session row with its windows.
+ *  A folded server hides its sessions; a folded session hides its windows. */
 export function rows(model: Model): readonly Row[] {
   const out: Row[] = [];
   let server: Bytes = new Uint8Array(0);
   let session: Bytes = new Uint8Array(0);
   let serverNo = 0;
+  let serverOpen = true;
+  let sessionOpen = true;
+  const none = new Uint8Array(0);
   for (let i = 0; i < model.windows.length; i++) {
     const w = model.windows[i];
     if (w === undefined) continue;
     const index = i >= 0 && i < 1000000 ? Math.trunc(i) : -1;
-    if (i === 0 || !eq(w.server, server)) {
+    const newServer = i === 0 || !eq(w.server, server);
+    const newSession = newServer || !eq(w.sessionId, session);
+    const c = newSession ? counts(model.windows, w) : null;
+    if (newServer && c !== null) {
       server = w.server;
-      session = new Uint8Array(0);
       serverNo = serverNo < 999 ? serverNo + 1 : serverNo;
-      const waiting = waitingOn(model.windows, w.server);
+      serverOpen = !hasKey(model.collapsed, serverKey(w));
       out.push({
         key: 2000000000 + serverNo,
         index,
         label: w.server,
-        meta: waiting > 0 ? utf8Bytes(`${waiting} waiting`) : new Uint8Array(0),
-        glyph: new Uint8Array(0),
+        meta: serverOpen ? none : plural(c.serverSessions, "session", "sessions"),
+        badge: c.serverWaiting > 0 ? utf8Bytes(`${c.serverWaiting} waiting`) : none,
+        glyph: none,
+        open: serverOpen,
         isServer: true,
         isSession: false,
         isWindow: false,
         selected: false,
-        waiting: waiting > 0,
+        waiting: c.serverWaiting > 0,
         busy: false,
       });
     }
-    if (!eq(w.sessionId, session)) {
+    if (newSession && c !== null) {
       session = w.sessionId;
+      sessionOpen = !hasKey(model.collapsed, sessionKey(w));
       const sid = idNumber(w.sessionId);
-      out.push({
-        key: 1000000000 + serverNo * 100000 + (sid >= 0 && sid <= 99999 ? Math.trunc(sid) : 0),
-        index,
-        label: w.session,
-        meta: new Uint8Array(0),
-        glyph: new Uint8Array(0),
-        isServer: false,
-        isSession: true,
-        isWindow: false,
-        selected: false,
-        waiting: false,
-        busy: false,
-      });
+      if (serverOpen)
+        out.push({
+          key: 1000000000 + serverNo * 100000 + (sid >= 0 && sid <= 99999 ? Math.trunc(sid) : 0),
+          index,
+          label: w.session,
+          meta: sessionOpen ? none : plural(c.sessionWindows, "window", "windows"),
+          badge: !sessionOpen && c.sessionWaiting > 0 ? utf8Bytes(`${c.sessionWaiting} waiting`) : none,
+          glyph: none,
+          open: sessionOpen,
+          isServer: false,
+          isSession: true,
+          isWindow: false,
+          selected: false,
+          waiting: !sessionOpen && c.sessionWaiting > 0,
+          busy: false,
+        });
     }
+    if (!serverOpen || !sessionOpen) continue;
     const wid = idNumber(w.id);
     out.push({
       key: serverNo * 1000000 + (wid >= 0 && wid <= 999999 ? Math.trunc(wid) : 0),
       index,
       label: concat([utf8Bytes(`${w.index} `), w.name]),
-      meta: w.panes > 1 ? utf8Bytes(`${w.panes}`) : new Uint8Array(0),
+      meta: w.panes > 1 ? utf8Bytes(`${w.panes}`) : none,
+      badge: none,
       glyph: glyphOf(w.agent),
+      open: true,
       isServer: false,
       isSession: false,
       isWindow: true,
