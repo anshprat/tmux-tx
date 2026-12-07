@@ -185,6 +185,13 @@ rk mux snapshot restore <server>   # recreate it: fresh shells in the saved fold
 
 More HexoKit notes: [docs/hexokit.md](docs/hexokit.md).
 
+## txn: desktop app (experimental)
+
+`native/` holds `txn`, a native macOS/Linux app with the same data as `tx`:
+every server, session and window in a sidebar, and a live terminal on the
+selected window. It aims at parity with the local HexoKit dashboard. See
+[native/README.md](native/README.md) to build it and for the parity list.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

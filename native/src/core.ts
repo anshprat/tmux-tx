@@ -12,12 +12,23 @@
 
 import { Cmd, Sub, asciiBytes, utf8Bytes } from "@native-sdk/core";
 import { type TerminalState } from "@native-sdk/core/events";
+import { applyTextInputEvent, caretSelectionAt, containsIgnoreCase, type TextEditState, type TextInputEvent } from "@native-sdk/core/text";
 import { type Bytes, concat, eq, idNumber, parseNat, splitOn, tilde } from "./text.ts";
 
 export type Agent = "waiting" | "active" | "idle" | "none";
 export type TermPhase = "off" | "live" | "stopping";
 export type PtyState = "output" | "exit";
 export type PtyExitReason = "exited" | "signaled" | "cancelled" | "rejected" | "spawn_failed";
+/** The open dialog. Kill dialogs confirm; the others take a name. */
+export type Dialog =
+  | "none"
+  | "palette"
+  | "rename_window"
+  | "rename_session"
+  | "kill_window"
+  | "kill_session"
+  | "new_session"
+  | "new_server";
 
 /** One tmux window, as the list script reports it. */
 export interface Win {
@@ -46,6 +57,7 @@ export interface Model {
   readonly sel: Target; // the selected window
   readonly shown: Target; // what the terminal shows
   readonly pending: Target; // attach here once the old terminal has exited
+  readonly focus: Target; // show this window once a list contains it (new windows)
   readonly term: TermPhase;
   readonly group: Bytes; // the hidden grouped session the terminal uses
   readonly nonce: number; // boot time: keeps hidden session names unique
@@ -57,15 +69,24 @@ export interface Model {
   readonly statusError: boolean;
   readonly scrollback: number;
   readonly split: number;
+  readonly dialog: Dialog;
+  readonly act: Target; // what the open dialog acts on
+  readonly actName: Bytes; // its name, as the dialog shows it
+  readonly field: TextEditState; // the dialog's text field
+  readonly hint: Bytes; // why the dialog cannot confirm yet
+  readonly seen: readonly Bytes[]; // "server\t@id" of windows already waiting (no repeat alerts)
 }
 
 export type Msg =
   | { readonly kind: "booted"; readonly at: number }
   | { readonly kind: "home"; readonly value: Bytes }
   | { readonly kind: "tick"; readonly at: number }
+  | { readonly kind: "refresh" }
   | { readonly kind: "listed"; readonly code: number; readonly output: Bytes }
   | { readonly kind: "list_err"; readonly reason: Bytes }
   | { readonly kind: "pick"; readonly index: number }
+  | { readonly kind: "pick_close"; readonly index: number } // from the palette
+  | { readonly kind: "next_waiting" }
   | { readonly kind: "switched"; readonly code: number; readonly output: Bytes }
   | { readonly kind: "switch_err"; readonly reason: Bytes }
   | {
@@ -79,7 +100,24 @@ export type Msg =
       readonly droppedWrites: number;
     }
   | { readonly kind: "term_state"; readonly state: TerminalState }
-  | { readonly kind: "split_resized"; readonly fraction: number };
+  | { readonly kind: "split_resized"; readonly fraction: number }
+  // Actions. The number is an index into model.windows: a window, or the
+  // first window of a session or server row.
+  | { readonly kind: "new_window"; readonly index: number }
+  | { readonly kind: "new_window_here" }
+  | { readonly kind: "ask_rename_window"; readonly index: number }
+  | { readonly kind: "ask_kill_window"; readonly index: number }
+  | { readonly kind: "ask_rename_session"; readonly index: number }
+  | { readonly kind: "ask_kill_session"; readonly index: number }
+  | { readonly kind: "ask_new_session"; readonly index: number }
+  | { readonly kind: "ask_new_server" }
+  | { readonly kind: "open_palette" }
+  | { readonly kind: "field_edit"; readonly event: TextInputEvent }
+  | { readonly kind: "confirm" }
+  | { readonly kind: "cancel" }
+  | { readonly kind: "acted"; readonly code: number; readonly output: Bytes }
+  | { readonly kind: "created"; readonly code: number; readonly output: Bytes }
+  | { readonly kind: "act_err"; readonly reason: Bytes };
 
 export const envMsgs = [{ env: "HOME", msg: "home" }] as const;
 
@@ -87,13 +125,21 @@ export const viewUnbound = [
   "booted",
   "home",
   "tick",
+  "refresh",
   "listed",
   "list_err",
+  "next_waiting",
   "switched",
   "switch_err",
   "term",
+  "new_window_here",
+  "open_palette",
+  "acted",
+  "created",
+  "act_err",
   "shown",
   "pending",
+  "focus",
   "group",
   "nonce",
   "seq",
@@ -103,9 +149,30 @@ export const viewUnbound = [
   "sel",
   "status",
   "statusError",
+  "dialog",
+  "act",
+  "actName",
+  "field",
+  "hint",
+  "seen",
 ] as const;
 
+/** Menu and shortcut commands (app.zon) as messages. */
+export function commandMsg(name: Bytes): Msg | null {
+  if (eq(name, asciiBytes("txn.palette"))) return { kind: "open_palette" };
+  if (eq(name, asciiBytes("txn.new_window"))) return { kind: "new_window_here" };
+  if (eq(name, asciiBytes("txn.next_waiting"))) return { kind: "next_waiting" };
+  if (eq(name, asciiBytes("txn.refresh"))) return { kind: "refresh" };
+  return null;
+}
+
 const NONE: Target = { server: new Uint8Array(0), sessionId: new Uint8Array(0), id: new Uint8Array(0) };
+const FIELD_MAX = 64;
+
+function fieldOf(text: Bytes): TextEditState {
+  const t = text.length > FIELD_MAX ? text.slice(0, FIELD_MAX) : text;
+  return { text: t, selection: caretSelectionAt(0, t.length), composition: null };
+}
 
 export function initialModel(): Model | [Model, Cmd<Msg>] {
   const model: Model = {
@@ -113,6 +180,7 @@ export function initialModel(): Model | [Model, Cmd<Msg>] {
     sel: NONE,
     shown: NONE,
     pending: NONE,
+    focus: NONE,
     term: "off",
     group: new Uint8Array(0),
     nonce: 0,
@@ -124,6 +192,12 @@ export function initialModel(): Model | [Model, Cmd<Msg>] {
     statusError: false,
     scrollback: 0,
     split: Math.fround(0.24),
+    dialog: "none",
+    act: NONE,
+    actName: new Uint8Array(0),
+    field: fieldOf(new Uint8Array(0)),
+    hint: new Uint8Array(0),
+    seen: [],
   };
   return [model, Cmd.batch([Cmd.now("booted"), Cmd.spawn(listArgv(), { collect: true, exit: "listed", err: "list_err" })])];
 }
@@ -136,11 +210,12 @@ export function subscriptions(_model: Model): Sub<Msg> {
 
 // Every script starts with this: Finder starts apps with a short PATH, and
 // an app started from inside tmux must not look like a nested client.
+// Values reach the script as "$1", "$2", … and are never spliced into it.
 function sh(script: Bytes): Bytes[] {
   return [
     asciiBytes("/bin/sh"),
     asciiBytes("-c"),
-    concat([asciiBytes('PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; unset TMUX TMUX_PANE; '), script]),
+    concat([asciiBytes('PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; unset TMUX TMUX_PANE; T=$(printf "\\t"); '), script]),
     asciiBytes("txn"),
   ];
 }
@@ -163,6 +238,41 @@ function attachArgv(t: Target, group: Bytes): Bytes[] {
 /** Switch the terminal's hidden session to another window of the same session. */
 function selectArgv(t: Target, group: Bytes): Bytes[] {
   return [...sh(asciiBytes('tmux -L "$1" select-window -t "$2:$3"')), t.server, group, t.id];
+}
+
+// New windows and sessions print "server<TAB>$session<TAB>@window" so the app
+// can show them. -P does not expand "\t", so T holds a real tab.
+const CREATED_FMT = '-P -F "$1$T#{session_id}$T#{window_id}"';
+
+function newWindowArgv(w: Win): Bytes[] {
+  return [...sh(utf8Bytes(`tmux -L "$1" new-window -t "$2:" -c "$3" ${CREATED_FMT}`)), w.server, w.sessionId, w.path];
+}
+
+function newSessionArgv(server: Bytes, name: Bytes): Bytes[] {
+  return [...sh(utf8Bytes(`tmux -L "$1" new-session -d -s "$2" -c "$HOME" ${CREATED_FMT}`)), server, name];
+}
+
+function renameWindowArgv(t: Target, name: Bytes): Bytes[] {
+  return [...sh(asciiBytes('tmux -L "$1" rename-window -t "$2" "$3"')), t.server, t.id, name];
+}
+
+function renameSessionArgv(t: Target, name: Bytes): Bytes[] {
+  return [...sh(asciiBytes('tmux -L "$1" rename-session -t "$2" "$3"')), t.server, t.sessionId, name];
+}
+
+function killWindowArgv(t: Target): Bytes[] {
+  return [...sh(asciiBytes('tmux -L "$1" kill-window -t "$2"')), t.server, t.id];
+}
+
+// A grouped session keeps the group's windows alive, so killing a session
+// the terminal shows must take the hidden _txn session with it.
+function killSessionArgv(t: Target, group: Bytes): Bytes[] {
+  return [
+    ...sh(asciiBytes('if [ -n "$3" ]; then tmux -L "$1" kill-session -t "$3" 2>/dev/null; fi; tmux -L "$1" kill-session -t "$2"')),
+    t.server,
+    t.sessionId,
+    group,
+  ];
 }
 
 const RANK_WAITING = 3;
@@ -235,6 +345,37 @@ function findWin(model: Model, t: Target): Win | null {
   return null;
 }
 
+function winAt(model: Model, index: number): Win | null {
+  const w = model.windows[index];
+  return w === undefined ? null : w;
+}
+
+function seenKey(w: Win): Bytes {
+  return concat([w.server, asciiBytes("\t"), w.id]);
+}
+
+function hasKey(keys: readonly Bytes[], key: Bytes): boolean {
+  for (const k of keys) if (eq(k, key)) return true;
+  return false;
+}
+
+/** tmux names: not empty; no ":" or "." (target syntax); no control bytes. */
+function validName(name: Bytes): boolean {
+  if (name.length === 0) return false;
+  for (const c of name) if (c < 32 || c === 58 || c === 46) return false;
+  return true;
+}
+
+/** Server names become socket file names: letters, digits, "-" and "_". */
+function validServer(name: Bytes): boolean {
+  if (name.length === 0 || name.length > 40) return false;
+  for (const c of name) {
+    const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95;
+    if (!ok) return false;
+  }
+  return true;
+}
+
 // --- Effects as data ----------------------------------------------------------
 // A Cmd may only be built in update's return, so the helpers below return
 // what to do (Fx), and update turns it into the Cmd in one place.
@@ -244,7 +385,10 @@ export type Fx =
   | { readonly kind: "list" }
   | { readonly kind: "attach" } // start the terminal on model.shown, in model.group
   | { readonly kind: "switch" } // select model.shown in the running terminal
-  | { readonly kind: "stop" }; // kill the terminal; model.pending attaches after
+  | { readonly kind: "stop" } // kill the terminal; model.pending attaches after
+  | { readonly kind: "run"; readonly argv: readonly Bytes[] } // a tmux action; then list again
+  | { readonly kind: "create"; readonly argv: readonly Bytes[] } // like run, and show what it made
+  | { readonly kind: "notify"; readonly title: Bytes; readonly body: Bytes };
 
 export interface Step {
   readonly model: Model;
@@ -252,6 +396,14 @@ export interface Step {
 }
 
 const NO_FX: Fx = { kind: "none" };
+
+function stay(model: Model): Step {
+  return { model, fx: NO_FX };
+}
+
+function failed(model: Model, why: Bytes): Step {
+  return stay({ ...model, status: concat([utf8Bytes("tmux: "), why]), statusError: true });
+}
 
 /** Start a terminal on `t`. */
 function startTerm(model: Model, t: Target): Step {
@@ -263,12 +415,17 @@ function startTerm(model: Model, t: Target): Step {
 /** Show `t`: switch windows in place, or restart the terminal on another session. */
 function showIn(model: Model, t: Target): Step {
   if (model.term === "live" && eq(model.shown.server, t.server) && eq(model.shown.sessionId, t.sessionId)) {
-    if (eq(model.shown.id, t.id)) return { model, fx: NO_FX };
+    if (eq(model.shown.id, t.id)) return stay(model);
     return { model: { ...model, shown: t }, fx: { kind: "switch" } };
   }
   if (model.term === "live") return { model: { ...model, term: "stopping", pending: t }, fx: { kind: "stop" } };
-  if (model.term === "stopping") return { model: { ...model, pending: t }, fx: NO_FX };
+  if (model.term === "stopping") return stay({ ...model, pending: t });
   return startTerm(model, t);
+}
+
+function select(model: Model, w: Win): Step {
+  const t = targetOf(w);
+  return showIn({ ...model, sel: t, status: new Uint8Array(0), statusError: false }, t);
 }
 
 /** The window to show when nothing is selected: the first one waiting on you, else the first. */
@@ -279,21 +436,114 @@ function defaultWin(windows: readonly Win[]): Win | null {
   return null;
 }
 
+/** The next waiting window after the selected one, wrapping around. */
+function nextWaiting(model: Model): Win | null {
+  let after = false;
+  let first: Win | null = null;
+  for (const w of model.windows) {
+    if (w.agent === "waiting") {
+      if (after && !same(targetOf(w), model.sel)) return w;
+      if (first === null) first = w;
+    }
+    if (same(targetOf(w), model.sel)) after = true;
+  }
+  return first;
+}
+
+/** Windows the palette matches: name, session or server contains the text. */
+function matches(model: Model): Win[] {
+  const q = model.field.text;
+  const out: Win[] = [];
+  for (const w of model.windows) {
+    if (out.length >= 12) break;
+    if (q.length === 0 || containsIgnoreCase(w.name, q) || containsIgnoreCase(w.session, q) || containsIgnoreCase(w.server, q)) out.push(w);
+  }
+  return out;
+}
+
+function openDialog(model: Model, dialog: Dialog, w: Win | null, name: Bytes, text: Bytes): Step {
+  return stay({ ...model, dialog, act: w === null ? NONE : targetOf(w), actName: name, field: fieldOf(text), hint: new Uint8Array(0) });
+}
+
+function closed(model: Model): Model {
+  return { ...model, dialog: "none", act: NONE, actName: new Uint8Array(0), field: fieldOf(new Uint8Array(0)), hint: new Uint8Array(0) };
+}
+
+function hinted(model: Model, hint: string): Step {
+  return stay({ ...model, hint: utf8Bytes(hint) });
+}
+
+/** Run the open dialog's action. */
+function confirm(model: Model): Step {
+  const name = model.field.text;
+  const t = model.act;
+  switch (model.dialog) {
+    case "none":
+      return stay(model);
+    case "palette": {
+      const first = matches(model)[0];
+      if (first === undefined) return hinted(model, "No window matches.");
+      return select(closed(model), first);
+    }
+    case "rename_window":
+      if (!validName(name)) return hinted(model, 'Use a name without ":" or ".".');
+      return { model: closed(model), fx: { kind: "run", argv: renameWindowArgv(t, name) } };
+    case "rename_session":
+      if (!validName(name)) return hinted(model, 'Use a name without ":" or ".".');
+      return { model: closed(model), fx: { kind: "run", argv: renameSessionArgv(t, name) } };
+    case "kill_window":
+      return { model: closed(model), fx: { kind: "run", argv: killWindowArgv(t) } };
+    case "kill_session": {
+      const ours = eq(model.shown.server, t.server) && eq(model.shown.sessionId, t.sessionId);
+      return { model: closed(model), fx: { kind: "run", argv: killSessionArgv(t, ours ? model.group : new Uint8Array(0)) } };
+    }
+    case "new_session":
+      if (!validName(name)) return hinted(model, 'Use a name without ":" or ".".');
+      return { model: closed(model), fx: { kind: "create", argv: newSessionArgv(t.server, name) } };
+    case "new_server":
+      if (!validServer(name)) return hinted(model, 'Use letters, digits, "-" and "_" only.');
+      return { model: closed(model), fx: { kind: "create", argv: newSessionArgv(name, asciiBytes("main")) } };
+  }
+}
+
+/** After a list: alert on windows that started waiting since the last list. */
+function alerts(model: Model, step: Step): Step {
+  const waiting: Bytes[] = [];
+  let fresh: Win | null = null;
+  for (const w of model.windows) {
+    if (w.agent !== "waiting") continue;
+    const key = seenKey(w);
+    waiting.push(key);
+    if (fresh === null && !hasKey(model.seen, key) && !same(targetOf(w), model.shown)) fresh = w;
+  }
+  // The first list only records what already waits. While another effect
+  // runs, keep the old record so the alert fires on the next list.
+  if (!model.loaded) return { model: { ...step.model, seen: waiting }, fx: step.fx };
+  if (fresh === null) return { model: { ...step.model, seen: waiting }, fx: step.fx };
+  if (step.fx.kind !== "none") return step;
+  return {
+    model: { ...step.model, seen: waiting },
+    fx: {
+      kind: "notify",
+      title: concat([fresh.name, utf8Bytes(" is waiting on you")]),
+      body: concat([fresh.session, utf8Bytes(`:${fresh.index}  ·  `), fresh.server]),
+    },
+  };
+}
+
 /** The pure transition: the next model and the effect to run. */
 function step(model: Model, msg: Msg): Step {
   switch (msg.kind) {
     case "booted":
-      return { model: { ...model, nonce: msg.at % 1000000 }, fx: NO_FX };
+      return stay({ ...model, nonce: msg.at % 1000000 });
     case "home":
-      return { model: { ...model, home: msg.value }, fx: NO_FX };
+      return stay({ ...model, home: msg.value });
     case "tick":
-      if (model.listing) return { model, fx: NO_FX };
+    case "refresh":
+      if (model.listing) return stay(model);
       return { model: { ...model, listing: true }, fx: { kind: "list" } };
     case "list_err":
-      return {
-        model: { ...model, listing: false, status: concat([utf8Bytes("Could not list tmux: "), msg.reason]), statusError: true },
-        fx: NO_FX,
-      };
+      return stay({ ...model, listing: false, status: concat([utf8Bytes("Could not list tmux: "), msg.reason]), statusError: true });
     case "listed": {
       const windows = parseList(msg.output);
       const empty = windows.length === 0;
@@ -301,40 +551,105 @@ function step(model: Model, msg: Msg): Step {
         ...model,
         windows,
         listing: false,
-        loaded: true,
         status: empty ? utf8Bytes("No tmux servers found. Start one with: tmux new-session") : model.statusError ? model.status : new Uint8Array(0),
         statusError: empty ? false : model.statusError,
       };
-      if (!isNone(next.sel) && findWin(next, next.sel) !== null) return { model: next, fx: NO_FX };
+      const done = (s: Step): Step => {
+        const a = alerts(s.model, s);
+        return { model: { ...a.model, loaded: true }, fx: a.fx };
+      };
+      if (!isNone(next.focus)) {
+        const w = findWin(next, next.focus);
+        if (w !== null) return done(select({ ...next, focus: NONE }, w));
+      }
+      if (!isNone(next.sel) && findWin(next, next.sel) !== null) return done(stay(next));
       const first = defaultWin(windows);
-      if (first === null) return { model: { ...next, sel: NONE }, fx: NO_FX };
-      return showIn({ ...next, sel: targetOf(first) }, targetOf(first));
+      if (first === null) return done(stay({ ...next, sel: NONE }));
+      return done(showIn({ ...next, sel: targetOf(first) }, targetOf(first)));
     }
     case "pick": {
-      const w = model.windows[msg.index];
-      if (w === undefined) return { model, fx: NO_FX };
-      const t = targetOf(w);
-      return showIn({ ...model, sel: t, status: new Uint8Array(0), statusError: false }, t);
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : select(model, w);
+    }
+    case "pick_close": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(closed(model)) : select(closed(model), w);
+    }
+    case "next_waiting": {
+      const w = nextWaiting(model);
+      if (w === null) return stay({ ...model, status: utf8Bytes("Nothing is waiting on you."), statusError: false });
+      return select(model, w);
     }
     case "switched":
       // A float compare keeps code an f64: scriptc 0.11.1 cannot prove its own
       // facade for an i64 number_bytes field (SC4022).
-      if (msg.code > -0.5 && msg.code < 0.5) return { model, fx: NO_FX };
-      return { model: { ...model, status: concat([utf8Bytes("tmux: "), msg.output]), statusError: true }, fx: NO_FX };
+      if (msg.code > -0.5 && msg.code < 0.5) return stay(model);
+      return failed(model, msg.output);
     case "switch_err":
-      return { model: { ...model, status: concat([utf8Bytes("tmux: "), msg.reason]), statusError: true }, fx: NO_FX };
+      return failed(model, msg.reason);
     case "term":
-      if (msg.state === "output") return { model, fx: NO_FX };
+      if (msg.state === "output") return stay(model);
       // The terminal exited: we stopped it to show another session, or tmux ended.
       if (!isNone(model.pending)) return startTerm({ ...model, term: "off" }, model.pending);
-      return {
-        model: { ...model, term: "off", shown: NONE, status: utf8Bytes("The terminal closed. Click a window to open it again."), statusError: false },
-        fx: NO_FX,
-      };
+      return stay({ ...model, term: "off", shown: NONE, status: utf8Bytes("The terminal closed. Click a window to open it again."), statusError: false });
     case "term_state":
-      return { model: { ...model, scrollback: msg.state.scrollback >>> 0 }, fx: NO_FX };
+      return stay({ ...model, scrollback: msg.state.scrollback >>> 0 });
     case "split_resized":
-      return { model: { ...model, split: Math.fround(msg.fraction) }, fx: NO_FX };
+      return stay({ ...model, split: Math.fround(msg.fraction) });
+    case "new_window": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : { model, fx: { kind: "create", argv: newWindowArgv(w) } };
+    }
+    case "new_window_here": {
+      const w = findWin(model, model.sel);
+      return w === null ? stay(model) : { model, fx: { kind: "create", argv: newWindowArgv(w) } };
+    }
+    case "ask_rename_window": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : openDialog(model, "rename_window", w, w.name, w.name);
+    }
+    case "ask_kill_window": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : openDialog(model, "kill_window", w, w.name, new Uint8Array(0));
+    }
+    case "ask_rename_session": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : openDialog(model, "rename_session", w, w.session, w.session);
+    }
+    case "ask_kill_session": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : openDialog(model, "kill_session", w, w.session, new Uint8Array(0));
+    }
+    case "ask_new_session": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : openDialog(model, "new_session", w, w.server, new Uint8Array(0));
+    }
+    case "ask_new_server":
+      return openDialog(model, "new_server", null, new Uint8Array(0), new Uint8Array(0));
+    case "open_palette":
+      return openDialog(model, "palette", null, new Uint8Array(0), new Uint8Array(0));
+    case "field_edit": {
+      const field = applyTextInputEvent(model.field, msg.event, FIELD_MAX);
+      return field === null ? stay(model) : stay({ ...model, field, hint: new Uint8Array(0) });
+    }
+    case "confirm":
+      return confirm(model);
+    case "cancel":
+      return stay(closed(model));
+    case "acted":
+      if (msg.code > -0.5 && msg.code < 0.5) return { model: { ...model, listing: true }, fx: { kind: "list" } };
+      return failed(model, msg.output);
+    case "created": {
+      if (!(msg.code > -0.5 && msg.code < 0.5)) return failed(model, msg.output);
+      const f = splitOn(msg.output, 9);
+      const id = f[2] ?? new Uint8Array(0);
+      // tmux ends the line with "\n": drop it from the window id.
+      const wid = id.length > 0 && id[id.length - 1] === 10 ? id.subarray(0, id.length - 1) : id;
+      const t: Target = { server: f[0] ?? new Uint8Array(0), sessionId: f[1] ?? new Uint8Array(0), id: wid };
+      return { model: { ...model, sel: t, focus: t, listing: true }, fx: { kind: "list" } };
+    }
+    case "act_err":
+      return failed(model, msg.reason);
   }
 }
 
@@ -352,6 +667,12 @@ export function update(model: Model, msg: Msg): Model | [Model, Cmd<Msg>] {
       return [m, Cmd.spawn(selectArgv(m.shown, m.group), { collect: true, exit: "switched", err: "switch_err" })];
     case "stop":
       return [m, Cmd.ptyKill("term")];
+    case "run":
+      return [m, Cmd.spawn(s.fx.argv, { collect: true, exit: "acted", err: "act_err" })];
+    case "create":
+      return [m, Cmd.spawn(s.fx.argv, { collect: true, exit: "created", err: "act_err" })];
+    case "notify":
+      return [m, Cmd.showNotification({ id: asciiBytes("txn-waiting"), title: s.fx.title, subtitle: asciiBytes("txn"), body: s.fx.body })];
   }
 }
 
@@ -359,7 +680,7 @@ export function update(model: Model, msg: Msg): Model | [Model, Cmd<Msg>] {
 
 export interface Row {
   readonly key: number;
-  readonly index: number; // into model.windows, for window rows
+  readonly index: number; // into model.windows: the window, or the first window of the session/server
   readonly label: Bytes;
   readonly meta: Bytes;
   readonly glyph: Bytes;
@@ -393,6 +714,7 @@ export function rows(model: Model): readonly Row[] {
   for (let i = 0; i < model.windows.length; i++) {
     const w = model.windows[i];
     if (w === undefined) continue;
+    const index = i >= 0 && i < 1000000 ? Math.trunc(i) : -1;
     if (i === 0 || !eq(w.server, server)) {
       server = w.server;
       session = new Uint8Array(0);
@@ -400,7 +722,7 @@ export function rows(model: Model): readonly Row[] {
       const waiting = waitingOn(model.windows, w.server);
       out.push({
         key: 2000000000 + serverNo,
-        index: -1,
+        index,
         label: w.server,
         meta: waiting > 0 ? utf8Bytes(`${waiting} waiting`) : new Uint8Array(0),
         glyph: new Uint8Array(0),
@@ -417,7 +739,7 @@ export function rows(model: Model): readonly Row[] {
       const sid = idNumber(w.sessionId);
       out.push({
         key: 1000000000 + serverNo * 100000 + (sid >= 0 && sid <= 99999 ? Math.trunc(sid) : 0),
-        index: -1,
+        index,
         label: w.session,
         meta: new Uint8Array(0),
         glyph: new Uint8Array(0),
@@ -432,7 +754,7 @@ export function rows(model: Model): readonly Row[] {
     const wid = idNumber(w.id);
     out.push({
       key: serverNo * 1000000 + (wid >= 0 && wid <= 999999 ? Math.trunc(wid) : 0),
-      index: i >= 0 && i < 1000000 ? Math.trunc(i) : -1,
+      index,
       label: concat([utf8Bytes(`${w.index} `), w.name]),
       meta: w.panes > 1 ? utf8Bytes(`${w.panes}`) : new Uint8Array(0),
       glyph: glyphOf(w.agent),
@@ -442,6 +764,40 @@ export function rows(model: Model): readonly Row[] {
       selected: same(targetOf(w), model.sel),
       waiting: w.agent === "waiting",
       busy: w.agent === "active",
+    });
+  }
+  return out;
+}
+
+export interface PaletteRow {
+  readonly key: number;
+  readonly index: number;
+  readonly label: Bytes;
+  readonly meta: Bytes;
+  readonly glyph: Bytes;
+  readonly waiting: boolean;
+}
+
+/** The palette's matches, best first (list order: servers, sessions, windows). */
+export function paletteRows(model: Model): readonly PaletteRow[] {
+  const out: PaletteRow[] = [];
+  const found = matches(model);
+  let n = 0;
+  for (const w of found) {
+    n = n < 1000 ? n + 1 : n;
+    let i = 0;
+    for (const v of model.windows) {
+      if (same(targetOf(v), targetOf(w))) break;
+      i = i < 1000000 ? i + 1 : i;
+    }
+    const wid = idNumber(w.id);
+    out.push({
+      key: n * 1000000 + (wid >= 0 && wid <= 999999 ? Math.trunc(wid) : 0),
+      index: i,
+      label: w.name,
+      meta: concat([w.session, utf8Bytes(`:${w.index}  ·  `), w.server]),
+      glyph: glyphOf(w.agent),
+      waiting: w.agent === "waiting",
     });
   }
   return out;
@@ -458,12 +814,28 @@ export function subtitle(model: Model): Bytes {
   return concat([w.session, utf8Bytes(`:${w.index}  ·  `), w.server, utf8Bytes("  ·  "), tilde(w.path, model.home)]);
 }
 
+/** HexoKit's window note, without its "<epoch>:" prefix. */
+export function noteText(model: Model): Bytes {
+  const w = findWin(model, model.sel);
+  if (w === null || w.note.length === 0) return new Uint8Array(0);
+  for (let i = 0; i < w.note.length; i++) {
+    const c = w.note[i] ?? 0;
+    if (c === 58) return i > 0 ? w.note.subarray(i + 1) : w.note;
+    if (c < 48 || c > 57) return w.note;
+  }
+  return w.note;
+}
+
 export function agentText(model: Model): Bytes {
   const w = findWin(model, model.sel);
   if (w === null || w.agent === "none") return new Uint8Array(0);
   if (w.agent === "waiting") return utf8Bytes("! waiting on you");
   if (w.agent === "active") return utf8Bytes("● working");
   return utf8Bytes("○ idle");
+}
+
+export function hasSel(model: Model): boolean {
+  return findWin(model, model.sel) !== null;
 }
 
 export function termKey(_model: Model): Bytes {
@@ -474,5 +846,57 @@ export function statusText(model: Model): Bytes {
   if (model.status.length > 0) return model.status;
   let waiting = 0;
   for (const w of model.windows) if (w.agent === "waiting") waiting++;
-  return utf8Bytes(`${model.windows.length} windows  ·  ${waiting} waiting on you`);
+  return utf8Bytes(`${model.windows.length} windows  ·  ${waiting} waiting on you  ·  Cmd+K find  ·  Cmd+J next waiting  ·  Cmd+T new window`);
+}
+
+// Dialog bindings.
+export function dialogOpen(model: Model): boolean {
+  return model.dialog !== "none" && model.dialog !== "palette";
+}
+export function paletteOpen(model: Model): boolean {
+  return model.dialog === "palette";
+}
+export function asksName(model: Model): boolean {
+  return model.dialog !== "kill_window" && model.dialog !== "kill_session";
+}
+export function isKill(model: Model): boolean {
+  return model.dialog === "kill_window" || model.dialog === "kill_session";
+}
+export function dialogTitle(model: Model): Bytes {
+  switch (model.dialog) {
+    case "rename_window":
+      return concat([utf8Bytes('Rename window "'), model.actName, utf8Bytes('"')]);
+    case "rename_session":
+      return concat([utf8Bytes('Rename session "'), model.actName, utf8Bytes('"')]);
+    case "kill_window":
+      return concat([utf8Bytes('Kill window "'), model.actName, utf8Bytes('"?')]);
+    case "kill_session":
+      return concat([utf8Bytes('Kill session "'), model.actName, utf8Bytes('" and all its windows?')]);
+    case "new_session":
+      return concat([utf8Bytes('New session on "'), model.actName, utf8Bytes('"')]);
+    case "new_server":
+      return utf8Bytes("New tmux server");
+    case "palette":
+    case "none":
+      return new Uint8Array(0);
+  }
+}
+export function dialogPlaceholder(model: Model): Bytes {
+  if (model.dialog === "new_server") return utf8Bytes("Server name, for example: work");
+  if (model.dialog === "new_session") return utf8Bytes("Session name");
+  return utf8Bytes("Name");
+}
+export function confirmLabel(model: Model): Bytes {
+  if (model.dialog === "kill_window" || model.dialog === "kill_session") return utf8Bytes("Kill");
+  if (model.dialog === "new_session" || model.dialog === "new_server") return utf8Bytes("Create");
+  return utf8Bytes("Rename");
+}
+export function fieldText(model: Model): Bytes {
+  return model.field.text;
+}
+export function hintText(model: Model): Bytes {
+  return model.hint;
+}
+export function hasHint(model: Model): boolean {
+  return model.hint.length > 0;
 }

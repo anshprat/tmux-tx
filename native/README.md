@@ -1,0 +1,108 @@
+# txn: tx as a native desktop app
+
+`txn` is a native macOS/Linux app for the tmux servers on this machine. It is
+built with the [Native SDK](https://github.com/vercel-labs/native) (0.11.1).
+The goal is parity with the **local** part of the HexoKit dashboard. Remote
+hosts are out of scope for now.
+
+- The sidebar lists every tmux server, its sessions and its windows.
+- The right side is a live terminal (libghostty-vt) on the selected window.
+- Agent state comes from HexoKit's hooks (`@rk_pane_agent_state`).
+
+## Build and run
+
+Requirements: Node 24+, and the Native SDK toolchain (`native` installs Zig
+0.16 into `~/.native/toolchains` on the first build).
+
+```sh
+cd native
+npm install
+npm run build          # zig-out/bin/txn (ReleaseFast)
+./zig-out/bin/txn
+npm test               # headless tests: fake effects, no window, no tmux
+npm run check          # subset checker + markup + app.zon
+```
+
+`scripts/native.sh` wraps the `native` CLI. It copies the SDK out of
+`node_modules` (Node will not strip types under `node_modules`) and puts the
+Zig toolchain on `PATH`.
+
+## How the terminal attaches
+
+The terminal never moves your other tmux clients. It attaches through a
+hidden session grouped with the window's session:
+
+```sh
+tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
+  set-option destroy-unattached on \; select-window -t _txn-…:@WINDOW
+```
+
+- Another window in the same session: `select-window` on the hidden session.
+- A window in another session or server: the app stops the terminal and
+  attaches again.
+- When the app or terminal closes, tmux removes the `_txn-` session.
+- Sessions that start with `_` are hidden (HexoKit's `_rk-ctl`, our `_txn-…`).
+  `tx` hides `_txn-` sessions too.
+
+## Keys and actions
+
+| Action | How |
+| --- | --- |
+| Find a window | Cmd+K, or **Find** |
+| Next window waiting on you | Cmd+J |
+| New window in the current session | Cmd+T, or **+ Window** |
+| Refresh now | Cmd+Shift+R (the list also refreshes every 2 s) |
+| Rename / kill a window, new window | Right-click the window |
+| New window, rename / kill a session | Right-click the session |
+| New session on a server | Right-click the server |
+| New server | **+ Server** |
+
+Kill actions ask first. The dialog names the window or session it will kill.
+
+## HexoKit local parity
+
+### Done
+
+1. Sidebar: servers, sessions and windows, with agent state (waiting,
+   working, idle) and a waiting count per server.
+2. Live, interactive terminal on the selected window.
+3. Window actions: new, rename, kill.
+4. Session actions: new, rename, kill (also removes the hidden `_txn-`
+   session, which would otherwise keep the windows alive).
+5. New server (`tmux -L NAME new-session -d -s main`).
+6. Palette (Cmd+K) over window, session and server names.
+7. OS notification when a window starts waiting on you (not for the window
+   on screen, and not for windows already waiting at start).
+8. Window note (`@rk_win_note`) in the header.
+
+### Not yet (next)
+
+1. Window color, mark and flair (`@rk_win_color`, `@rk_win_mark`,
+   `@rk_win_flair`) in the sidebar.
+2. Reorder and move windows (drag, or move to another session).
+3. Split a window and choose a pane layout (`@rk_win_layout`).
+4. Kill server, and `rk mux new` when `rk` is installed.
+5. Web tabs next to the terminal (`@rk_win_web_N`, webview split).
+
+### Later
+
+Boards, the operator drawer, cron and settings pages.
+
+### Out of scope
+
+Remote hosts, code lens, the GUI tile, the ChatGPT connector, web push.
+
+## Native SDK notes (0.11.1)
+
+Things that cost time and are not obvious from the docs:
+
+- Do not `export` a function that takes `Msg`. Exported functions become
+  view helpers, and the contract then lists `Msg` twice (V10 build error).
+- Integer fields need a proof in the source: a range check that rules out
+  NaN, then `Math.trunc`. The prover does not look inside helper functions.
+- Compare a spawn exit `code` as a float (`code > -0.5 && code < 0.5`).
+  An integer compare makes the SDK's own generated facade fail SC4022.
+- `windows[0] ?? null` traps at runtime when the array is empty. Use a loop.
+- The bundled font has no `⌘`. Write "Cmd+K".
+- `tmux … -P -F "\t"` prints a backslash and a `t`. The scripts use a real tab
+  (`T=$(printf '\t')`).

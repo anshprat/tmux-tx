@@ -109,3 +109,127 @@ test("a tmux failure shows in the status bar", async () => {
     await app.close();
   }
 });
+
+// --- Actions ------------------------------------------------------------------
+
+async function menuItem(app: NativeApp, snap: NativeSnapshot, row: string, item: string): Promise<NativeSnapshot> {
+  const opened = await app.contextPress(findWidget(snap, { role: "listitem", name: row }));
+  const menu = opened.contextMenu;
+  assert.ok(menu, `context menu on ${row}`);
+  const found = menu.items.find(i => dec.decode(new Uint8Array(i.label)) === item);
+  assert.ok(found, `menu item ${item}`);
+  return app.contextMenuAction(menu, found.id);
+}
+
+test("rename a window from its context menu", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    let snap = await menuItem(app, first, "0 editor", "Rename window…");
+    assert.equal(snap.model.dialog, "rename_window");
+    assert.ok(snap.widgets.some(w => w.name === 'Rename window "editor"'));
+    snap = await app.setText(findWidget(snap, { role: "textbox", name: "Name" }), "code");
+    snap = await app.click(findWidget(snap, { role: "button", name: "Confirm" }));
+    assert.equal(snap.model.dialog, "none");
+    const run = spawnWith(snap, "rename-window");
+    assert.ok(run, "rename-window spawned");
+    assert.match(argvText(run), / alpha @0 code$/);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a bad name keeps the dialog open with a hint", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    const opened = await app.contextPress(findWidget(first, { role: "group", name: "work" }));
+    const item = opened.contextMenu?.items.find(i => dec.decode(new Uint8Array(i.label)) === "Rename session…");
+    assert.ok(opened.contextMenu && item);
+    let snap = await app.contextMenuAction(opened.contextMenu, item.id);
+    snap = await app.setText(findWidget(snap, { role: "textbox", name: "Name" }), "a:b");
+    snap = await app.click(findWidget(snap, { role: "button", name: "Confirm" }));
+    assert.equal(snap.model.dialog, "rename_session");
+    assert.ok(snap.widgets.some(w => w.name.startsWith("Use a name without")));
+    assert.ok(!spawnWith(snap, "rename-session"));
+  } finally {
+    await app.close();
+  }
+});
+
+test("kill asks first, then kills the window it named", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    let snap = await menuItem(app, first, "0 todo", "Kill window…");
+    assert.equal(snap.model.dialog, "kill_window");
+    assert.ok(!spawnWith(snap, "kill-window"), "nothing killed before confirm");
+    snap = await app.click(findWidget(snap, { role: "button", name: "Confirm" }));
+    const run = spawnWith(snap, "kill-window");
+    assert.ok(run);
+    assert.match(argvText(run), / alpha @2$/);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a new window opens in the terminal once tmux lists it", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    let snap = await menuItem(app, first, "0 editor", "New window");
+    const made = spawnWith(snap, "new-window");
+    assert.ok(made);
+    assert.match(argvText(made), / alpha \$0 \/Users\/t\/src$/);
+    snap = await app.spawnExit(made.key, 0, "exited", enc.encode("alpha\t$0\t@7\n"));
+    assert.equal(target(snap, "sel"), "alpha:$0:@7");
+    const list = spawnWith(snap, "list-windows");
+    assert.ok(list);
+    snap = await app.spawnExit(list.key, 0, "exited", enc.encode(LIST + line("alpha", "$0", "work", "@7", 2, "zsh") + "\n"));
+    assert.equal(target(snap, "shown"), "alpha:$0:@7");
+    assert.ok(spawnWith(snap, "select-window"), "same session: switched in place");
+  } finally {
+    await app.close();
+  }
+});
+
+test("the palette filters windows and opens the one you click", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    let snap = await app.menu("txn.palette");
+    assert.equal(snap.model.dialog, "palette");
+    snap = await app.setText(findWidget(snap, { role: "textbox", name: "Find a window" }), "LOG");
+    const hits = snap.widgets.filter(w => w.role === "listitem" && w.name === "logs");
+    assert.equal(hits.length, 1);
+    snap = await app.click(hits[0]!);
+    assert.equal(snap.model.dialog, "none");
+    assert.equal(target(snap, "sel"), "beta:$0:@0");
+    void first;
+  } finally {
+    await app.close();
+  }
+});
+
+test("Cmd+J goes to the next window waiting on you", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    let snap = await app.click(findWidget(first, { role: "listitem", name: "0 logs" }));
+    assert.equal(target(snap, "sel"), "beta:$0:@0");
+    snap = await app.menu("txn.next_waiting");
+    assert.equal(target(snap, "sel"), "alpha:$0:@1");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a window that starts waiting is recorded once for the alert", async () => {
+  const { app, snap: first } = await listed();
+  try {
+    assert.equal((first.model.seen as unknown[]).length, 1, "first list records, no alert");
+    let snap = await app.menu("txn.refresh");
+    const list = spawnWith(snap, "list-windows");
+    assert.ok(list);
+    const now = LIST.replace("\teditor\t \t", "\teditor\twaiting:400:9 \t");
+    snap = await app.spawnExit(list.key, 0, "exited", enc.encode(now));
+    assert.deepEqual((snap.model.seen as number[][]).map(k => text(k)).sort(), ["alpha\t@0", "alpha\t@1"]);
+    assert.ok(snap.widgets.some(w => w.name === "2 waiting"));
+  } finally {
+    await app.close();
+  }
+});

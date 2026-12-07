@@ -59,7 +59,7 @@ rows() {
     tmux -L "$srv" list-windows -a -F \
       "$srv$TAB#{window_id}$TAB#{session_name}$TAB#{window_index}$TAB#{window_name}$TAB#{P:#{@rk_pane_agent_state} }$TAB#{pane_current_path}" \
       2>/dev/null || true
-  done | awk -F'\t' '$3 !~ /^_rk-/ && !seen[$1 FS $2]++'
+  done | awk -F'\t' '$3 !~ /^_(rk|txn)-/ && !seen[$1 FS $2]++'
   # One row per window: a window linked into several sessions (or twice into
   # one, with link-window) keeps only its first link. Two rows with the same
   # server + window_id would confuse the bar's --track --id-nth=1,2.
