@@ -76,6 +76,27 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
   the window changes size. A new terminal starts at the last grid size the
   runtime reported.
 
+## Start from Spotlight
+
+```sh
+cd native
+npm run app            # build, make txn.app, put it in ~/Applications
+```
+
+Then press Cmd+Space and type `txn`. Spotlight, Launchpad and the Dock can
+start txn without a terminal. Run `npm run app` again after a change.
+
+- `scripts/app.sh` builds a normal binary, then runs `native package
+  --target macos --signing adhoc`. Ad-hoc signing is enough on the machine
+  that built the app. Another Mac needs a Developer ID and notarization.
+- The app never has automation on. An automation build writes its files
+  relative to the working directory, and an app starts in `/`, so it stops at
+  once (`ReadOnlyFileSystem`).
+- An app started from Spotlight gets no `LANG`. txn then uses
+  `LANG=en_US.UTF-8` for tmux, or the tmux client draws non-ASCII
+  characters as `_`.
+- `TXN_APP_DIR=/some/dir npm run app` puts the app somewhere else.
+
 ## Keys and actions
 
 | Action | How |
