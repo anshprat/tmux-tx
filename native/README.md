@@ -80,6 +80,13 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
 - The terminal fills its area. The runtime resizes the running terminal when
   the window changes size. A new terminal starts at the last grid size the
   runtime reported.
+- SDK 0.11.1 limits a terminal to 320 columns, 96 rows and 7168 cells, and
+  cuts rows first. So a large window got about 36 rows and a gap below
+  them. The patch `patches/sdk-grid.patch` raises the limit to 512 columns,
+  192 rows and 65536 cells, and raises the view budgets that the terminal
+  draws into (commands, text bytes, path elements). A full-screen
+  3840 x 2160 pt window is about 444 x 119. A 3800 x 2050 pt test window
+  got 356 x 108 in tmux, and all 108 rows of dense colour output drew.
 
 ## Start from Spotlight
 
@@ -166,8 +173,8 @@ Flair is a small looping animation behind a window's row, as in HexoKit.
   when txn is in the background. On an M-series Mac, 1 flair row uses about
   11% of one CPU core, and 4 rows use about 17%. With no flair, an idle txn
   uses no CPU.
-- The SDK draws at most 2048 path elements in a view. Flair uses at most
-  1500. A row whose flair does not fit shows no flair. In a 336 pt sidebar,
+- The SDK draws at most 8192 path elements in a view (2048 before
+  `patches/sdk-grid.patch`). Flair uses at most 1500. A row whose flair does not fit shows no flair. In a 336 pt sidebar,
   15 of the 16 flairs fit together.
 - Session flair (`@rk_ses_flair`) is not in txn yet.
 - The patch `patches/sdk-flair.patch` holds the SDK changes that flair
