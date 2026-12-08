@@ -25,7 +25,9 @@ npm run check          # subset checker + markup + app.zon
 
 `scripts/native.sh` wraps the `native` CLI. It copies the SDK out of
 `node_modules` (Node will not strip types under `node_modules`) and puts the
-Zig toolchain on `PATH`.
+Zig toolchain on `PATH`. It also builds with `-Dtrace=off`, so the app does
+not print a line for every runtime event. To see them again, build with
+`npm run build -- -Dtrace=events`.
 
 ## How the terminal attaches
 
@@ -86,11 +88,29 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
 | New window in the current session | Cmd+T, or **+ Window** |
 | Refresh now | Cmd+Shift+R (the list also refreshes every 2 s) |
 | Rename / kill a window, new window | Right-click the window |
+| Colour a window (a bookmark) | Right-click the window, **Colour…** |
 | New window, rename / kill a session | Right-click the session |
 | New session on a server | Right-click the server |
 | New server | **+ Server** |
 
 Kill actions ask first. The dialog names the window or session it will kill.
+
+### Window colours
+
+A window colour tints the window's row in the sidebar, as in HexoKit. Use it
+as a quick bookmark.
+
+- The colour is HexoKit's tmux option `@rk_win_color`, so HexoKit and txn
+  show the same colours. `rk tab color blue` also works.
+- The picker writes a family name: red, orange, amber, olive, green, teal,
+  blue, violet, purple, magenta or slate. **No colour** removes the option.
+- Type in the picker to filter. Enter picks the first match. Esc closes it.
+- txn also reads HexoKit's other values. `blue-light` and `blue-dark` show as
+  blue. The older ANSI values (`4`, `1+3`, …) show as their family. `8`
+  shows as grey.
+- The tint is a see-through image (`assets/tint-*.png`, made by
+  `scripts/tints.py`), because SDK markup takes colours only as theme
+  tokens.
 
 ## HexoKit local parity
 
@@ -109,11 +129,13 @@ Kill actions ask first. The dialog names the window or session it will kill.
 8. Window note (`@rk_win_note`) in the header.
 9. Folding servers and sessions in the sidebar. Opening a window (palette,
    Cmd+J, new window) unfolds its group. Folding is not saved across restarts yet.
+10. Window colour (`@rk_win_color`): a tinted sidebar row, set from the
+    window's right-click menu.
 
 ### Not yet (next)
 
-1. Window color, mark and flair (`@rk_win_color`, `@rk_win_mark`,
-   `@rk_win_flair`) in the sidebar.
+1. Window mark and flair (`@rk_win_mark`, `@rk_win_flair`) in the sidebar,
+   and colour shades (`-light`, `-dark`).
 2. Reorder and move windows (drag, or move to another session).
 3. Split a window and choose a pane layout (`@rk_win_layout`).
 4. Kill server, and `rk mux new` when `rk` is installed.
@@ -147,5 +169,16 @@ Things that cost time and are not obvious from the docs:
   1 MB, `max_scrollback = 1_000_000` bytes), and a click only selects text.
   It does not send wheel or click events to a program that turned on mouse
   reporting. We patch that (see "Scrolling and size").
+- Markup colours (`background`, `foreground`, …) are theme token names only.
+  A binding must be an enum of token names. For any other colour, draw an
+  image (`app.zon` `assets.images`, at most 16 slots). The TypeScript view
+  compiler has no `source-x` crop, and the `native` checker has no `fit`
+  (the default is stretch).
+- A `number[]` element, or a number from a markup payload, does not count as
+  an integer. Loop over a string array, or range-check and `Math.trunc` the
+  value where it is used.
+- Escape closes a dialog only when focus is inside it. Without a focused
+  field there, Escape goes to the terminal. Give each dialog an `autofocus`
+  text field.
 - `tmux … -P -F "\t"` prints a backslash and a `t`. The scripts use a real tab
   (`T=$(printf '\t')`).

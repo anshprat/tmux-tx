@@ -40,4 +40,15 @@ if [ -z "$bin" ]; then
   echo "native.sh: no Native SDK binary for this platform in node_modules/@native-sdk" >&2
   exit 1
 fi
+# The SDK's default trace level ("events") prints a line for every runtime
+# event (frames, timers, pointer moves) to stdout. Build txn with traces off
+# unless the caller picks a level, e.g. `npm run build -- -Dtrace=events`.
+case "${1:-}" in
+  build|dev)
+    case " $* " in
+      *" -Dtrace="*) ;;
+      *) set -- "$@" -Dtrace=off ;;
+    esac
+    ;;
+esac
 PATH="$HOME/.native/toolchains/zig-0.16.0:$PATH" NATIVE_SDK_PATH="$here/.sdk" exec "$bin" "$@"

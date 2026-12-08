@@ -1,7 +1,8 @@
 <!-- txn: the sidebar lists every tmux server, session and window; the
      right side is a live terminal on the selected window, with a header
      and a status line. Right-click a row for its actions. A dialog (names
-     and kill confirmations) and the Cmd+K palette sit on top as overlays. -->
+     and kill confirmations), the colour picker and the Cmd+K palette sit
+     on top as overlays. -->
 <stack>
   <column grow="1" background="background">
     <split grow="1" value="{split}" on-resize="split_resized">
@@ -58,23 +59,32 @@
                 </row>
               </if>
               <if test="{r.isWindow}">
-                <list-item key="{r.key}" height="28" padding="8" gap="8" cross="center" selected="{r.selected}" on-press="pick:{r.index}" role="listitem" label="{r.label}">
-                  <spacer width="14" />
-                  <if test="{r.waiting}">
-                    <text width="14" foreground="warning">{r.glyph}</text>
-                  </if>
-                  <else>
-                    <if test="{r.busy}">
-                      <text width="14" foreground="success">{r.glyph}</text>
-                    </if>
-                    <else>
-                      <text width="14" foreground="text_muted">{r.glyph}</text>
-                    </else>
-                  </else>
-                  <text grow="1" wrap="false">{r.label}</text>
-                  <text size="sm" foreground="text_muted">{r.meta}</text>
+                <!-- A window's HexoKit colour (@rk_win_color) tints its row: a
+                     see-through swatch image (assets/tint-*.png) under the row.
+                     Markup colours are theme tokens only, so the tint is an image. -->
+                <list-item key="{r.key}" height="28" padding="0" cross="center" selected="{r.selected}" on-press="pick:{r.index}" role="listitem" label="{r.label}">
+                  <stack grow="1" height="28">
+                    <image image="{r.tint}" grow="1" height="28" label="Window colour" />
+                    <row grow="1" height="28" padding="8" gap="8" cross="center">
+                      <spacer width="14" />
+                      <if test="{r.waiting}">
+                        <text width="14" foreground="warning">{r.glyph}</text>
+                      </if>
+                      <else>
+                        <if test="{r.busy}">
+                          <text width="14" foreground="success">{r.glyph}</text>
+                        </if>
+                        <else>
+                          <text width="14" foreground="text_muted">{r.glyph}</text>
+                        </else>
+                      </else>
+                      <text grow="1" wrap="false">{r.label}</text>
+                      <text size="sm" foreground="text_muted">{r.meta}</text>
+                    </row>
+                  </stack>
                   <context-menu>
                     <menu-item on-press="ask_rename_window:{r.index}">Rename window…</menu-item>
+                    <menu-item on-press="ask_color:{r.index}">Colour…</menu-item>
                     <menu-item on-press="new_window:{r.index}">New window</menu-item>
                     <separator />
                     <menu-item on-press="ask_kill_window:{r.index}">Kill window…</menu-item>
@@ -125,6 +135,32 @@
               <else>
                 <button size="sm" variant="primary" on-press="confirm" label="Confirm">{confirmLabel}</button>
               </else>
+            </row>
+          </column>
+        </dialog>
+      </column>
+    </panel>
+  </if>
+  <if test="{colorOpen}">
+    <panel background="scrim" on-press="cancel" label="Colour backdrop">
+      <column main="center" cross="center">
+        <dialog width="360" height="490" label="{dialogTitle}" on-dismiss="cancel">
+          <column padding="14" gap="4">
+            <text>{dialogTitle}</text>
+            <search-field text="{fieldText}" placeholder="Filter, then Enter" autofocus="true" on-input="field_edit" on-submit="confirm" label="Find a colour" />
+            <if test="{hasHint}">
+              <text size="sm" foreground="destructive">{hintText}</text>
+            </if>
+            <for each="colorRows" as="c" key="key">
+              <stack height="28" on-press="set_color:{c.index}" label="{c.label}">
+                <image image="{c.tint}" grow="1" height="28" label="Swatch" />
+                <row grow="1" height="28" padding="8" cross="center"><text wrap="false">{c.label}</text></row>
+              </stack>
+            </for>
+            <spacer grow="1" />
+            <row gap="8" cross="center">
+              <button size="sm" variant="ghost" on-press="clear_color" label="No colour">{noColorLabel}</button>
+              <text size="sm" foreground="text_muted" grow="1">Same as HexoKit · Esc cancels</text>
             </row>
           </column>
         </dialog>
