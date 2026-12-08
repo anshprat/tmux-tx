@@ -53,9 +53,13 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
   tmux, as in any terminal. tmux scrolls the whole window history in copy
   mode, back to the first line. Scroll down to the end, or press `q`, to
   leave copy mode.
-  - Native SDK 0.11.1 does not send the wheel to the program. The patch
-    `patches/sdk-terminal-wheel.patch` adds it. `scripts/native.sh` applies
-    it to the SDK copy in `.sdk/`, and stops if it no longer applies.
+- With tmux `mouse on`, a plain click also goes to tmux and to the program
+  in the pane. So clickable text in a TUI works, for example Claude Code's
+  "Jump to bottom (click)". A drag, a double or triple click, and
+  Shift+click select text in txn as before, and Cmd+C copies it.
+- Native SDK 0.11.1 sends neither the wheel nor clicks to the program. The
+  patch `patches/sdk-terminal-mouse.patch` adds both. `scripts/native.sh`
+  applies it to the SDK copy in `.sdk/`, and stops if it no longer applies.
 - With tmux `mouse off`, the wheel scrolls the terminal's own history:
   - Before it attaches, the terminal prints the last 3000 lines of the
     window's tmux history (`capture-pane`).
@@ -140,8 +144,8 @@ Things that cost time and are not obvious from the docs:
   layout size changes. So start a new pty at the size the last `on-terminal`
   state reported, not at a fixed size.
 - `<terminal>` scrolls only the emulator's own history on the wheel (about
-  1 MB, `max_scrollback = 1_000_000` bytes). It does not send wheel events
-  to a program that turned on mouse reporting. We patch that (see
-  "Scrolling and size").
+  1 MB, `max_scrollback = 1_000_000` bytes), and a click only selects text.
+  It does not send wheel or click events to a program that turned on mouse
+  reporting. We patch that (see "Scrolling and size").
 - `tmux … -P -F "\t"` prints a backslash and a `t`. The scripts use a real tab
   (`T=$(printf '\t')`).
