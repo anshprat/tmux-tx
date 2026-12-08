@@ -1,0 +1,163 @@
+tmux-tx: a bigger terminal grid for txn (Native SDK 0.11.1).
+The SDK clamps a <terminal> to 320 columns, 96 rows and 7168 cells, and it
+cuts rows first. A large or full-screen window (194 columns) got only 36
+rows, with a gap below the terminal. Raise the grid to 512 x 192 and
+65536 cells (a full-screen 3840 x 2160 pt window is about 444 x 119),
+and raise the per-view budgets the grid paints into:
+- display-list commands 2048 -> 4096 (canvas_limits.zig, and the AppKit
+  retained-command cap that mirrors it),
+- display-list text bytes 32768 -> 131072 (canvas_limits.zig, commands.zig
+  and the terminal painter's mirror in terminal_paint.ts),
+- path elements 2048 -> 8192 (canvas_limits.zig, the builder's mirror in
+  chart.zig, terminal_paint.ts). A rounded box corner costs 3 elements,
+  and txn's flair icons share this budget,
+- the text-cache and render-cache hash indexes, so they still index (and do
+  not fall back to linear scans) at the new command count.
+Applied by scripts/native.sh.
+
+--- a/src/primitives/canvas/terminal_grid.zig
++++ b/src/primitives/canvas/terminal_grid.zig
+@@ -33,9 +33,12 @@
+ /// budget bounds per-row style runs. A viewport is clamped to these
+ /// before it reaches an emulator, so a huge window degrades to a
+ /// bounded grid instead of a budget error.
+-pub const max_cols: usize = 320;
+-pub const max_rows: usize = 96;
+-pub const max_cells: usize = 7168;
++// tmux-tx patch: 320 x 96 / 7168 cells cut a large or full-screen
++// window to about 36 rows (rows go first). The runtime's command and text
++// budgets are raised with these (canvas_limits.zig, commands.zig).
++pub const max_cols: usize = 512;
++pub const max_rows: usize = 192;
++pub const max_cells: usize = 65536;
+ 
+ /// Painter budgets when the grid rides the WIDGET tree, where it shares
+ /// the per-view stores with every other widget. The command reserve is
+--- a/src/primitives/canvas/commands.zig
++++ b/src/primitives/canvas/commands.zig
+@@ -399,7 +399,7 @@
+ /// `max_canvas_text_bytes_per_view` draw-text budget — a lockstep test
+ /// keeps the two from drifting — so the store can only overflow on a
+ /// frame the per-view display-list copy would refuse anyway.
+-pub const max_display_list_text_bytes: usize = 32768;
++pub const max_display_list_text_bytes: usize = 131072; // tmux-tx patch: was 32768 (terminal grid)
+ 
+ pub const Builder = struct {
+     commands: []CanvasCommand,
+--- a/src/primitives/canvas/chart.zig
++++ b/src/primitives/canvas/chart.zig
+@@ -42,7 +42,7 @@
+ /// anyway. A filled line series costs at most `2n + 3` elements
+ /// (polyline + closed baseline polygon), so the budget holds ~7 maximal
+ /// filled series — or dozens of sparkline-sized ones — per frame.
+-pub const max_chart_path_elements_per_frame: usize = 2048;
++pub const max_chart_path_elements_per_frame: usize = 8192; // tmux-tx patch: = max_canvas_path_elements_per_view
+ 
+ /// Byte budget for the display-list builder's own formatted tick/tooltip
+ /// label store (`Builder.allocChartLabelBytes` — builder-owned like the
+--- a/src/runtime/canvas_limits.zig
++++ b/src/runtime/canvas_limits.zig
+@@ -16,7 +16,7 @@
+ // in the Runtime (in-place constructed, large fields left uninitialized),
+ // measured at 61.3 MiB -> 119.3 MiB (RuntimeView 1.12 MiB -> 2.65 MiB x 32
+ // view slots); pages are only touched as views use their capacity.
+-pub const max_canvas_commands_per_view: usize = 2048;
++pub const max_canvas_commands_per_view: usize = 4096; // tmux-tx patch: was 2048 (terminal grid)
+ pub const max_canvas_gradient_stops_per_view: usize = 64;
+ // Raised 128 -> 2048 with icon-in-button and the 41-icon registry: vector
+ // icons are path commands, and a curated stroke icon lowers to ~10-25
+@@ -30,9 +30,9 @@
+ // each of the two per-view arrays (retained canvas + display-list
+ // scratch), x 32 view slots ~ 3.6 MiB total, pages touched only as views
+ // draw paths.
+-pub const max_canvas_path_elements_per_view: usize = 2048;
++pub const max_canvas_path_elements_per_view: usize = 8192; // tmux-tx patch: was 2048 (rounded box corners, flair icons)
+ pub const max_canvas_glyphs_per_view: usize = 8192;
+-pub const max_canvas_text_bytes_per_view: usize = 32768;
++pub const max_canvas_text_bytes_per_view: usize = 131072; // tmux-tx patch: was 32768 (terminal grid)
+ // Retained packet commands per gpu-surface view: the host-side command
+ // dictionary that incremental (`patch`) presents edit, and the engine's
+ // per-view key+fingerprint mirror that derives those patches. Derived
+--- a/src/platform/macos/appkit_host.m
++++ b/src/platform/macos/appkit_host.m
+@@ -3279,7 +3279,7 @@
+  * that would grow the dictionary past this refuses (and drops the
+  * retained state) so the engine resyncs with a full present — never a
+  * partially applied edit script. */
+-enum { NativeSdkPacketRetainedCommandCap = 2048 };
++enum { NativeSdkPacketRetainedCommandCap = 4096 }; /* tmux-tx patch: = max_canvas_commands_per_view */
+ 
+ typedef struct {
+     const uint8_t *bytes;
+--- a/packages/core/src/terminal_paint.ts
++++ b/packages/core/src/terminal_paint.ts
+@@ -313,9 +313,10 @@
+   }
+   if (mode === 2) {
+     if (request.length !== 16 || w.getUint32(12, true) !== 0) throw new Error("invalid terminal grid facts");
+-    let cols = Math.max(2, Math.min(320, w.getUint32(4, true))), rows = Math.max(2, Math.min(96, w.getUint32(8, true)));
+-    if (cols * rows > 7168) rows = Math.max(2, Math.floor(7168 / cols));
+-    if (cols * rows > 7168) cols = Math.max(2, Math.floor(7168 / rows));
++    // tmux-tx patch: mirrors terminal_grid.zig (was 320, 96, 7168).
++    let cols = Math.max(2, Math.min(512, w.getUint32(4, true))), rows = Math.max(2, Math.min(192, w.getUint32(8, true)));
++    if (cols * rows > 65536) rows = Math.max(2, Math.floor(65536 / cols));
++    if (cols * rows > 65536) cols = Math.max(2, Math.floor(65536 / rows));
+     const out = new Uint8Array(12), o = new DataView(out.buffer); o.setUint32(0, 1, true); o.setUint32(4, cols, true); o.setUint32(8, rows, true); return out;
+   }
+   if (request.length < 272) throw new Error("truncated terminal viewport facts");
+@@ -325,7 +326,7 @@
+   const initialCommands = w.getUint32(12, true), commandCapacity = w.getUint32(16, true), budget = w.getUint32(20, true);
+   const initialText = w.getUint32(24, true), textCapacity = w.getUint32(28, true), viewText = w.getUint32(32, true), textReserve = w.getUint32(36, true);
+   const initialPaths = w.getUint32(40, true), pathCapacity = w.getUint32(44, true), viewPaths = w.getUint32(48, true), pathReserve = w.getUint32(52, true), glyphBudget = Math.min(w.getUint32(56, true), 8192);
+-  if (initialCommands > commandCapacity || initialText > textCapacity || initialPaths > pathCapacity || textCapacity !== 32768 || pathCapacity !== 2048 || w.getUint32(60, true) !== 0) throw new Error("invalid terminal storage facts");
++  if (initialCommands > commandCapacity || initialText > textCapacity || initialPaths > pathCapacity || textCapacity !== 131072 || pathCapacity !== 8192 || w.getUint32(60, true) !== 0) throw new Error("invalid terminal storage facts");
+   const rows: NscTerminalRow[] = []; let at = 272;
+   for (let r = 0; r < rowCount; r++) {
+     if (at + 16 > request.length) throw new Error("truncated terminal row facts");
+@@ -350,7 +351,7 @@
+   const gridBg = nsctReadColor(w, 120), gridFg = nsctReadColor(w, 136), cursorColor = nsctReadColor(w, 152), selectionColor = nsctReadColor(w, 168), focusColor = nsctReadColor(w, 184), mutedColor = nsctReadColor(w, 200);
+   if (!p.fill(0x610000, background, gridBg) || !p.emit(2, 0x610001, frame, nscTerminalZeroColor)) return p.result(0);
+   let textTotal = viewText, pathTotal = viewPaths, glyphs = 0, painted = 0;
+-  const textCeiling = Math.max(0, 32768 - textReserve), pathCeiling = Math.max(0, pathCapacity - pathReserve), seen = new Set<number>();
++  const textCeiling = Math.max(0, 131072 - textReserve), pathCeiling = Math.max(0, pathCapacity - pathReserve), seen = new Set<number>();
+   const thickness = p.max(1, nsctRound(f(size / 8)));
+   for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+     const row = rows[rowIndex]!;
+@@ -390,7 +391,7 @@
+         if (cp !== 0 && !skip && nsctBox(cp)) { boxCp = cp; cp = 0; }
+         if (cp !== 0 && !skip) { cellBytes = cell.cluster.length; const primary = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : cp <= 0x10ffff ? 4 : 1; multi = cellBytes > primary; }
+       }
+-      const breaks = x === row.cells.length || skip || cp === 0 || !nsctColorEqual(fg, runFg) || underline !== runUnderline || multi || breakAfterCluster || text.length + cellBytes > 32768;
++      const breaks = x === row.cells.length || skip || cp === 0 || !nsctColorEqual(fg, runFg) || underline !== runUnderline || multi || breakAfterCluster || text.length + cellBytes > 131072;
+       if (breaks && runLength > 0 && text.length > 0) {
+         if (initialText + p.text.length + text.length > textCapacity) { torn = true; break; }
+         const start = p.text.length; for (const b of text) p.text.push(b);
+@@ -411,7 +412,7 @@
+       }
+       if (cp === 0) continue;
+       if (runLength === 0) { runX = x; runFg = fg; runUnderline = underline; }
+-      const cell = row.cells[x]!, take = Math.min(cell.cluster.length, 32768 - text.length);
++      const cell = row.cells[x]!, take = Math.min(cell.cluster.length, 131072 - text.length);
+       for (let i = 0; i < take; i++) text.push(cell.cluster[i]!);
+       runLength += cell.wide === 1 ? 2 : 1; breakAfterCluster = multi;
+     }
+--- a/packages/core/src/runtime_policy.ts
++++ b/packages/core/src/runtime_policy.ts
+@@ -2180,7 +2180,7 @@
+   const w = new DataView(request.buffer, request.byteOffset, request.byteLength);
+   const current = w.getUint32(4,true), previous = w.getUint32(8,true), capacity = w.getUint32(12,true), actionCapacity = w.getUint32(16,true), total = current + previous;
+   if (total > 4294967295 || request.length !== 48 + total * 80 || w.getUint32(20,true)!==0 || w.getUint32(40,true)!==0 || w.getUint32(44,true)!==0) throw new Error("invalid text cache shape");
+-  const glyph = request[1] === 1, slots = glyph ? 32768 : 8192, indexed = (current >= 64 || previous >= 64) && total <= slots / 2;
++  const glyph = request[1] === 1, slots = glyph ? 32768 : 16384, indexed = (current >= 64 || previous >= 64) && total <= slots / 2;
+   const bucketFor = (source: number): number => (glyph ? nscvGlyphAtlasHash(w, 48 + source * 80) : w.getUint32(48 + source * 80 + 72, true)) & (slots - 1);
+   const equal = (a:number,b:number):boolean => {
+     const x=48+a*80,y=48+b*80;
+@@ -2235,7 +2235,7 @@
+   const capacity = input.getUint32(12, true), actionCapacity = input.getUint32(16, true), total = current + previous;
+   if (total > 4294967295 || request.length !== 24 + total * 56 || input.getUint32(20, true) !== 0) throw new Error("invalid render cache shape");
+   for (let i = 0; i < total; i++) if (input.getUint32(24 + i * 56 + 52, true) !== 0) throw new Error("invalid render cache fact");
+-  const indexed = request[1] === 4 && (current >= 64 || previous >= 64) && current <= 2048 && previous <= 2048;
++  const indexed = request[1] === 4 && (current >= 64 || previous >= 64) && current <= 4096 && previous <= 4096;
+   const entries = new Uint32Array(Math.min(capacity, current));
+   const actions = new Uint32Array(Math.min(actionCapacity, total) * 3);
+   const previousHeads = new Uint32Array(indexed ? 4096 : 0), entryHeads = new Uint32Array(indexed ? 4096 : 0);
