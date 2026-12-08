@@ -29,6 +29,7 @@
         .{ .id = "txn.new_window", .key = "t", .modifiers = .{"primary"} },
         .{ .id = "txn.next_waiting", .key = "j", .modifiers = .{"primary"} },
         .{ .id = "txn.refresh", .key = "r", .modifiers = .{ "primary", "shift" } },
+        .{ .id = "txn.flair", .key = "f", .modifiers = .{ "primary", "shift" } },
     },
     .shell = .{
         .windows = .{

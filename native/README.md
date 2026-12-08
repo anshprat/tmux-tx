@@ -118,6 +118,8 @@ can start it without a terminal. Run `npm run app` again after a change.
 | Refresh now | Cmd+Shift+R (the list also refreshes every 2 s) |
 | Rename / kill a window, new window | Right-click the window |
 | Colour a window (a bookmark) | Right-click the window, **Colour…** |
+| Flair on a window (an animation) | Right-click the window, **Flair…** |
+| Turn flair off or on in txn | Cmd+Shift+F |
 | New window, rename / kill a session | Right-click the session |
 | New session on a server | Right-click the server |
 | New server | **+ Server** |
@@ -141,6 +143,36 @@ as a quick bookmark.
   `scripts/tints.py`), because SDK markup takes colours only as theme
   tokens.
 
+### Window flair
+
+Flair is a small looping animation behind a window's row, as in HexoKit.
+
+- The flair is HexoKit's tmux option `@rk_win_flair`, so HexoKit and txn use
+  the same value. The values are rain, scan, nyan, naruto, onepiece, pacman,
+  matrix, aquarium, nemo, roadrunner, invaders, cube, warp, spidey, ironman
+  and noon.
+- Set it from the window's right-click menu, **Flair…**. Type in the picker
+  to filter by name or by description. **No flair** removes the option.
+- The global tmux option `@rk_flair off` turns all flair off, as in HexoKit.
+  Cmd+Shift+F turns flair off or on in txn only. With the system's Reduce
+  Motion on, txn shows no flair.
+- txn draws its own simple pictures. The names come from HexoKit, but txn
+  uses no characters or art from the films, shows or games. For example,
+  nyan is a comet with a rainbow trail, and spidey is a spider over a city.
+  The picker shows a short description of each picture. noon is the noon
+  wordmark.
+- CPU cost: an animation makes the app draw frames, and each frame plans the
+  whole window. txn draws flair frames at 15 per second, and at 2 per second
+  when txn is in the background. On an M-series Mac, 1 flair row uses about
+  11% of one CPU core, and 4 rows use about 17%. With no flair, an idle txn
+  uses no CPU.
+- The SDK draws at most 2048 path elements in a view. Flair uses at most
+  1500. A row whose flair does not fit shows no flair. In a 336 pt sidebar,
+  15 of the 16 flairs fit together.
+- Session flair (`@rk_ses_flair`) is not in txn yet.
+- The patch `patches/sdk-flair.patch` holds the SDK changes that flair
+  needs. Its header lists them.
+
 ## HexoKit local parity
 
 ### Done
@@ -160,11 +192,13 @@ as a quick bookmark.
    Cmd+J, new window) unfolds its group. Folding is not saved across restarts yet.
 10. Window colour (`@rk_win_color`): a tinted sidebar row, set from the
     window's right-click menu.
+11. Window flair (`@rk_win_flair`, `@rk_flair`): a looping animation behind
+    the row, with original pictures.
 
 ### Not yet (next)
 
-1. Window mark and flair (`@rk_win_mark`, `@rk_win_flair`) in the sidebar,
-   and colour shades (`-light`, `-dark`).
+1. Window mark (`@rk_win_mark`) and session flair (`@rk_ses_flair`) in the
+   sidebar, and colour shades (`-light`, `-dark`).
 2. Reorder and move windows (drag, or move to another session).
 3. Split a window and choose a pane layout (`@rk_win_layout`).
 4. Kill server, and `rk mux new` when `rk` is installed.
@@ -213,5 +247,17 @@ Things that cost time and are not obvious from the docs:
 - Escape closes a dialog only when focus is inside it. Without a focused
   field there, Escape goes to the terminal. Give each dialog an `autofocus`
   text field.
+- The runtime reads `canvasIcons` once, at boot. Icons that depend on the
+  model do not appear. `patches/sdk-flair.patch` installs them again after
+  each update when their content changes.
+- An icon is fitted into its box ("contain", centered) at one scale for
+  both axes. To draw a wide strip at 1:1, make the viewBox and the `<icon>`
+  the same size.
+- A render animation has no start delay. Its transform applies in the
+  icon's own viewBox space, and it does not follow Reduce Motion: the app
+  must read `reduceMotion` from `appearanceMsg`.
+- A whole number and a fraction never share a variable, a parameter or an
+  expression (NS1016). Count with a fractional accumulator
+  (`let k = 0.5 - 0.5; k += 1`) when the value meets fractions.
 - `tmux … -P -F "\t"` prints a backslash and a `t`. The scripts use a real tab
   (`T=$(printf '\t')`).

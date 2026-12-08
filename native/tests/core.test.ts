@@ -7,9 +7,9 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const HOME = "/Users/t";
 
-// One list-windows line: W server sid session wid index name states path panes color note
-function line(server: string, sid: string, session: string, wid: string, index: number, name: string, states = " ", path = `${HOME}/src`, panes = 1, note = "", color = ""): string {
-  return ["W", server, sid, session, wid, String(index), name, states, path, String(panes), color, note].join("\t");
+// One list-windows line: W server sid session wid index name states path panes color flair flair-switch note
+function line(server: string, sid: string, session: string, wid: string, index: number, name: string, states = " ", path = `${HOME}/src`, panes = 1, note = "", color = "", flair = "", flairSwitch = ""): string {
+  return ["W", server, sid, session, wid, String(index), name, states, path, String(panes), color, flair, flairSwitch, note].join("\t");
 }
 
 const LIST = [
@@ -366,6 +366,98 @@ test("the picker filters colours; Enter picks the first match", async () => {
     const set = spawnWith(snap, "@rk_win_color");
     assert.ok(set);
     assert.match(argvText(set), / beta @0 magenta$/);
+  } finally {
+    await app.close();
+  }
+});
+
+// --- Window flair (HexoKit's @rk_win_flair) ----------------------------------------
+
+const FLAIRED = [
+  line("alpha", "$0", "work", "@0", 0, "editor", " ", `${HOME}/src`, 1, "", "", "rain"),
+  line("alpha", "$0", "work", "@1", 1, "agent", " ", `${HOME}/src`, 1, "", "", "nyan"),
+  line("alpha", "$1", "notes", "@2", 0, "todo", " ", `${HOME}/notes`, 1, "", "", "rain"),
+  line("beta", "$0", "ops", "@0", 0, "logs", " ", `${HOME}/src`, 1, "", "", "noon", "off"),
+  line("beta", "$0", "ops", "@1", 1, "web", " ", `${HOME}/src`, 1, "", "", "bogus"),
+].join("\n") + "\n";
+
+async function flaired(): Promise<{ app: NativeApp; snap: NativeSnapshot }> {
+  const app = await NativeApp.start({ environment: [{ name: "HOME", value: HOME }], wallMs: 1000 });
+  let snap = await app.snapshot();
+  const list = spawnWith(snap, "list-windows");
+  assert.ok(list);
+  snap = await app.spawnExit(list.key, 0, "exited", enc.encode(FLAIRED));
+  return { app, snap };
+}
+
+/** The labels of the flair layers the sidebar draws, in order. */
+function layers(snap: NativeSnapshot): string[] {
+  return snap.widgets.filter(w => w.name.startsWith("flair ")).map(w => w.name);
+}
+
+test("rows draw their flair layers; @rk_flair off and unknown names draw none", async () => {
+  const { app, snap } = await flaired();
+  try {
+    const got = layers(snap);
+    assert.deepEqual(got.filter(n => n.startsWith("flair rain")), ["flair rain 1", "flair rain 2", "flair rain 1", "flair rain 2"]);
+    assert.equal(got.filter(n => n.startsWith("flair nyan")).length, 5);
+    assert.equal(got.filter(n => n.startsWith("flair noon")).length, 0, "beta has @rk_flair off");
+    assert.equal(got.length, 9);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Cmd+Shift+F turns flair off and on again", async () => {
+  const { app, snap: first } = await flaired();
+  try {
+    assert.ok(layers(first).length > 0);
+    let snap = await app.menu("txn.flair");
+    assert.equal(snap.model.flairOff, true);
+    assert.equal(layers(snap).length, 0);
+    snap = await app.menu("txn.flair");
+    assert.equal(layers(snap).length, 9);
+  } finally {
+    await app.close();
+  }
+});
+
+test("picking a flair writes @rk_win_flair; No flair unsets it", async () => {
+  const { app, snap: first } = await flaired();
+  try {
+    let snap = await menuItem(app, first, "0 todo", "Flair…");
+    assert.equal(snap.model.dialog, "flair");
+    assert.ok(snap.widgets.some(w => w.name === 'Flair for "todo"'));
+    assert.ok(snap.widgets.some(w => w.role === "listitem" && w.name === "● rain"), "the current flair is marked");
+    snap = await app.click(findWidget(snap, { role: "listitem", name: "matrix" }));
+    assert.equal(snap.model.dialog, "none");
+    const set = spawnWith(snap, "@rk_win_flair");
+    assert.ok(set, "set-option spawned");
+    assert.match(argvText(set), /set-option -w -t "\$2" @rk_win_flair "\$3".* alpha @2 matrix$/);
+    assert.ok(layers(snap).includes("flair matrix 1"), "the row shows the new flair before tmux lists again");
+
+    snap = await app.spawnExit(set.key, 0, "exited", new Uint8Array(0));
+    snap = await menuItem(app, snap, "0 editor", "Flair…");
+    snap = await app.click(findWidget(snap, { role: "button", name: "No flair" }));
+    const unset = snap.effects.spawns.find(s => argvText(s).includes("set-option -w -u") && argvText(s).includes("@rk_win_flair"));
+    assert.ok(unset, "set-option -u spawned");
+    assert.match(argvText(unset), / alpha @0$/);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the flair picker filters by name or picture; Enter picks the first match", async () => {
+  const { app, snap: first } = await flaired();
+  try {
+    let snap = await menuItem(app, first, "1 web", "Flair…");
+    snap = await app.setText(findWidget(snap, { role: "textbox", name: "Find a flair" }), "rocket");
+    assert.deepEqual(snap.widgets.filter(w => w.role === "listitem" && w.name === "ironman").length, 1);
+    assert.ok(!snap.widgets.some(w => w.role === "listitem" && w.name === "rain"));
+    snap = await app.key("txn-canvas", "enter");
+    const set = spawnWith(snap, "@rk_win_flair");
+    assert.ok(set);
+    assert.match(argvText(set), / beta @1 ironman$/);
   } finally {
     await app.close();
   }

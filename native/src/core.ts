@@ -21,8 +21,9 @@
 // Each window gets a fresh terminal, so that history belongs to the window.
 
 import { Cmd, Sub, asciiBytes, utf8Bytes } from "@native-sdk/core";
-import { type TerminalState } from "@native-sdk/core/events";
+import { type CanvasAnimation, type CanvasIconDefinition, type ColorScheme, type FrameEvent, type TerminalState } from "@native-sdk/core/events";
 import { applyTextInputEvent, caretSelectionAt, containsIgnoreCase, type TextEditState, type TextInputEvent } from "@native-sdk/core/text";
+import { FLAIR_BUDGET, FLAIR_NOTES, FLAIRS, flairAnimation, flairCosts, flairIcons, flairIndex, flairLayers, flairSwitchOff, flairWidth } from "./flair.ts";
 import { type Bytes, concat, eq, idNumber, parseNat, splitOn, tilde } from "./text.ts";
 
 export type Agent = "waiting" | "active" | "idle" | "none";
@@ -39,7 +40,8 @@ export type Dialog =
   | "kill_session"
   | "new_session"
   | "new_server"
-  | "color"; // the window colour picker
+  | "color" // the window colour picker
+  | "flair"; // the window flair picker
 
 /** One tmux window, as the list script reports it. */
 export interface Win {
@@ -54,6 +56,8 @@ export interface Win {
   readonly path: Bytes; // folder of the active pane
   readonly panes: number;
   readonly color: Bytes; // HexoKit's @rk_win_color: "blue", "blue-dark", "1+3", …
+  readonly flair: Bytes; // HexoKit's @rk_win_flair: "rain", "nyan", … (src/flair.ts)
+  readonly flairSwitch: Bytes; // HexoKit's @rk_flair: "false" turns flair off for the server
   readonly note: Bytes; // HexoKit's @rk_win_note ("<epoch>:<text>")
 }
 
@@ -90,6 +94,12 @@ export interface Model {
   readonly hint: Bytes; // why the dialog cannot confirm yet
   readonly seen: readonly Bytes[]; // "server\t@id" of windows already waiting (no repeat alerts)
   readonly collapsed: readonly Bytes[]; // folded sidebar groups: serverKey / sessionKey
+  readonly viewW: number; // the view's width, from the last frame (0: not known yet)
+  readonly flairW: number; // the sidebar's width for flair, in 16-point steps
+  readonly flairCost: readonly number[]; // path elements per flair at flairW (src/flair.ts)
+  readonly dark: boolean; // the system appearance
+  readonly still: boolean; // the system's Reduce Motion: no flair
+  readonly flairOff: boolean; // Cmd+Shift+F: no flair in txn
 }
 
 export type Msg =
@@ -125,6 +135,12 @@ export type Msg =
   | { readonly kind: "ask_color"; readonly index: number }
   | { readonly kind: "set_color"; readonly index: number } // into TINT_FAMILIES
   | { readonly kind: "clear_color" }
+  | { readonly kind: "ask_flair"; readonly index: number }
+  | { readonly kind: "set_flair"; readonly index: number } // into FLAIRS
+  | { readonly kind: "clear_flair" }
+  | { readonly kind: "toggle_flair" }
+  | { readonly kind: "view_size"; readonly width: number }
+  | { readonly kind: "appearance"; readonly colorScheme: ColorScheme; readonly reduceMotion: boolean; readonly highContrast: boolean }
   | { readonly kind: "ask_rename_session"; readonly index: number }
   | { readonly kind: "ask_kill_session"; readonly index: number }
   | { readonly kind: "ask_new_session"; readonly index: number }
@@ -138,6 +154,7 @@ export type Msg =
   | { readonly kind: "act_err"; readonly reason: Bytes };
 
 export const envMsgs = [{ env: "HOME", msg: "home" }] as const;
+export const appearanceMsg = "appearance";
 
 export const viewUnbound = [
   "booted",
@@ -174,6 +191,15 @@ export const viewUnbound = [
   "collapsed",
   "termCols",
   "termRows",
+  "toggle_flair",
+  "view_size",
+  "appearance",
+  "viewW",
+  "flairW",
+  "flairCost",
+  "dark",
+  "still",
+  "flairOff",
 ] as const;
 
 /** Menu and shortcut commands (app.zon) as messages. */
@@ -182,6 +208,7 @@ export function commandMsg(name: Bytes): Msg | null {
   if (eq(name, asciiBytes("txn.new_window"))) return { kind: "new_window_here" };
   if (eq(name, asciiBytes("txn.next_waiting"))) return { kind: "next_waiting" };
   if (eq(name, asciiBytes("txn.refresh"))) return { kind: "refresh" };
+  if (eq(name, asciiBytes("txn.flair"))) return { kind: "toggle_flair" };
   return null;
 }
 
@@ -220,6 +247,12 @@ export function initialModel(): Model | [Model, Cmd<Msg>] {
     hint: new Uint8Array(0),
     seen: [],
     collapsed: [],
+    viewW: 0,
+    flairW: 320,
+    flairCost: flairCosts(320),
+    dark: true,
+    still: false,
+    flairOff: false,
   };
   return [model, Cmd.batch([Cmd.now("booted"), Cmd.spawn(listArgv(), { collect: true, exit: "listed", err: "list_err" })])];
 }
@@ -248,7 +281,7 @@ function sh(script: Bytes): Bytes[] {
 function listArgv(): Bytes[] {
   return sh(
     asciiBytes(
-      'd="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"; for s in "$d"/*; do [ -S "$s" ] || continue; n="${s##*/}"; case " ${TX_SKIP_SERVERS:-rk-daemon} " in *" $n "*) continue ;; esac; tmux -L "$n" list-windows -a -F "W\t$n\t#{session_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{P:#{@rk_pane_agent_state} }\t#{pane_current_path}\t#{window_panes}\t#{@rk_win_color}\t#{@rk_win_note}" 2>/dev/null; done; exit 0',
+      'd="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"; for s in "$d"/*; do [ -S "$s" ] || continue; n="${s##*/}"; case " ${TX_SKIP_SERVERS:-rk-daemon} " in *" $n "*) continue ;; esac; tmux -L "$n" list-windows -a -F "W\t$n\t#{session_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{P:#{@rk_pane_agent_state} }\t#{pane_current_path}\t#{window_panes}\t#{@rk_win_color}\t#{@rk_win_flair}\t#{@rk_flair}\t#{@rk_win_note}" 2>/dev/null; done; exit 0',
     ),
   );
 }
@@ -301,6 +334,15 @@ function clearColorArgv(t: Target): Bytes[] {
   return [...sh(asciiBytes('tmux -L "$1" set-option -w -u -t "$2" @rk_win_color')), t.server, t.id];
 }
 
+// HexoKit's row animation. `rk` writes the same option.
+function setFlairArgv(t: Target, value: Bytes): Bytes[] {
+  return [...sh(asciiBytes('tmux -L "$1" set-option -w -t "$2" @rk_win_flair "$3"')), t.server, t.id, value];
+}
+
+function clearFlairArgv(t: Target): Bytes[] {
+  return [...sh(asciiBytes('tmux -L "$1" set-option -w -u -t "$2" @rk_win_flair')), t.server, t.id];
+}
+
 function killWindowArgv(t: Target): Bytes[] {
   return [...sh(asciiBytes('tmux -L "$1" kill-window -t "$2"')), t.server, t.id];
 }
@@ -332,7 +374,7 @@ export function parseList(output: Bytes): Win[] {
   const out: Win[] = [];
   for (const line of splitOn(output, 10)) {
     const f = splitOn(line, 9);
-    if (f.length < 12) continue;
+    if (f.length < 14) continue;
     const tag = f[0] ?? new Uint8Array(0);
     if (!eq(tag, asciiBytes("W"))) continue;
     const session = f[3] ?? new Uint8Array(0);
@@ -364,7 +406,9 @@ export function parseList(output: Bytes): Win[] {
       path: f[8] ?? new Uint8Array(0),
       panes: np >= 0 && np <= 100000 ? Math.trunc(np) : 0,
       color: f[10] ?? new Uint8Array(0),
-      note: f[11] ?? new Uint8Array(0),
+      flair: f[11] ?? new Uint8Array(0),
+      flairSwitch: f[12] ?? new Uint8Array(0),
+      note: f[13] ?? new Uint8Array(0),
     });
   }
   return out;
@@ -472,6 +516,34 @@ function recolored(model: Model, t: Target, color: Bytes): Model {
   const windows: Win[] = [];
   for (const w of model.windows) windows.push(same(targetOf(w), t) ? { ...w, color } : w);
   return { ...model, windows };
+}
+
+// --- Window flair ---------------------------------------------------------------
+// The pictures and motion live in src/flair.ts.
+
+/** Whether a flair's name or note contains the picker's filter text. */
+function flairMatch(model: Model, f: number): boolean {
+  if (model.field.text.length === 0) return true;
+  return containsIgnoreCase(asciiBytes(FLAIRS[f] ?? ""), model.field.text) || containsIgnoreCase(utf8Bytes(FLAIR_NOTES[f] ?? ""), model.field.text);
+}
+
+function reflaired(model: Model, t: Target, flair: Bytes): Model {
+  const windows: Win[] = [];
+  for (const w of model.windows) windows.push(same(targetOf(w), t) ? { ...w, flair } : w);
+  return { ...model, windows };
+}
+
+/** Give the picker's window a flair, as HexoKit stores it ("rain"). */
+function setFlair(model: Model, f: number): Step {
+  const value = asciiBytes(FLAIRS[f] ?? "rain");
+  return { model: reflaired(closed(model), model.act, value), fx: { kind: "run", argv: setFlairArgv(model.act, value) } };
+}
+
+/** The model with a new flair width, and the costs at that width. */
+function resized(model: Model, viewW: number, split: number): Model {
+  const flairW = viewW > 0 ? flairWidth(viewW, split) : model.flairW;
+  if (flairW === model.flairW) return { ...model, viewW };
+  return { ...model, viewW, flairW, flairCost: flairCosts(flairW) };
 }
 
 // --- Effects as data ----------------------------------------------------------
@@ -614,6 +686,9 @@ function confirm(model: Model): Step {
     case "color":
       for (const family of TINT_FAMILIES) if (colorMatch(model, family)) return setColor(model, family);
       return hinted(model, "No colour matches.");
+    case "flair":
+      for (let f = 0; f < FLAIRS.length; f++) if (flairMatch(model, f)) return setFlair(model, f);
+      return hinted(model, "No flair matches.");
     case "kill_session": {
       const ours = eq(model.shown.server, t.server) && eq(model.shown.sessionId, t.sessionId);
       return { model: closed(model), fx: { kind: "run", argv: killSessionArgv(t, ours ? model.group : new Uint8Array(0)) } };
@@ -730,8 +805,32 @@ function step(model: Model, msg: Msg): Step {
       const termRows = r >= 2 && r <= 1000 ? Math.trunc(r) : model.termRows;
       return stay({ ...model, scrollback: msg.state.scrollback >>> 0, termCols, termRows });
     }
-    case "split_resized":
-      return stay({ ...model, split: Math.fround(msg.fraction) });
+    case "split_resized": {
+      const split = Math.fround(msg.fraction);
+      return stay(resized({ ...model, split }, model.viewW, split));
+    }
+    case "view_size":
+      return stay(resized(model, msg.width, model.split));
+    case "appearance":
+      return stay({ ...model, dark: msg.colorScheme === "dark", still: msg.reduceMotion });
+    case "toggle_flair": {
+      const flairOff = !model.flairOff;
+      const status = flairOff ? "Flair is off in txn. Cmd+Shift+F turns it on again." : "Flair is on.";
+      return stay({ ...model, flairOff, status: utf8Bytes(status), statusError: false });
+    }
+    case "ask_flair": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : openDialog(model, "flair", w, w.name, new Uint8Array(0));
+    }
+    case "set_flair": {
+      if (model.dialog !== "flair") return stay(model);
+      const f = msg.index;
+      if (!(f >= 0 && f < FLAIRS.length)) return stay(closed(model));
+      return setFlair(model, Math.trunc(f));
+    }
+    case "clear_flair":
+      if (model.dialog !== "flair") return stay(model);
+      return { model: reflaired(closed(model), model.act, new Uint8Array(0)), fx: { kind: "run", argv: clearFlairArgv(model.act) } };
     case "new_window": {
       const w = winAt(model, msg.index);
       return w === null ? stay(model) : { model, fx: { kind: "create", argv: newWindowArgv(w) } };
@@ -840,6 +939,36 @@ export interface Row {
   readonly waiting: boolean;
   readonly busy: boolean;
   readonly tint: number; // window rows: the colour's image id, or 0 (no colour)
+  readonly flair: number; // window rows: an index into FLAIRS, or -1 (none, or over the budget)
+  readonly fl: boolean; // draw the flair layers
+  // The flair's layers, bottom first: icon names ("app:f-…") and labels; empty when unused.
+  readonly f1: Bytes;
+  readonly f2: Bytes;
+  readonly f3: Bytes;
+  readonly f4: Bytes;
+  readonly f5: Bytes;
+  readonly l1: Bytes;
+  readonly l2: Bytes;
+  readonly l3: Bytes;
+  readonly l4: Bytes;
+  readonly l5: Bytes;
+}
+
+/** The icon name and label of slot `i` of flair `f`, or empty. */
+function slotIcon(f: number, w: number, i: number): Bytes {
+  if (f < 0) return new Uint8Array(0);
+  const l = flairLayers(f, w)[i];
+  return l === undefined ? new Uint8Array(0) : asciiBytes(`app:${l.icon}`);
+}
+function slotLabel(f: number, w: number, i: number): Bytes {
+  if (f < 0) return new Uint8Array(0);
+  const l = flairLayers(f, w)[i];
+  return l === undefined ? new Uint8Array(0) : asciiBytes(l.label);
+}
+
+/** Whether the app draws flair at all: not with Reduce Motion, and not after Cmd+Shift+F. */
+function flairShown(model: Model): boolean {
+  return !model.still && !model.flairOff;
 }
 
 function glyphOf(a: Agent): Bytes {
@@ -890,6 +1019,8 @@ export function rows(model: Model): readonly Row[] {
   let serverOpen = true;
   let sessionOpen = true;
   const none = new Uint8Array(0);
+  const shown = flairShown(model);
+  let spent = 0;
   for (let i = 0; i < model.windows.length; i++) {
     const w = model.windows[i];
     if (w === undefined) continue;
@@ -916,6 +1047,18 @@ export function rows(model: Model): readonly Row[] {
         waiting: c.serverWaiting > 0,
         busy: false,
         tint: 0,
+        flair: -1,
+        fl: false,
+        f1: none,
+        f2: none,
+        f3: none,
+        f4: none,
+        f5: none,
+        l1: none,
+        l2: none,
+        l3: none,
+        l4: none,
+        l5: none,
       });
     }
     if (newSession && c !== null) {
@@ -938,11 +1081,31 @@ export function rows(model: Model): readonly Row[] {
           waiting: !sessionOpen && c.sessionWaiting > 0,
           busy: false,
           tint: 0,
+          flair: -1,
+          fl: false,
+          f1: none,
+          f2: none,
+          f3: none,
+          f4: none,
+          f5: none,
+          l1: none,
+          l2: none,
+          l3: none,
+          l4: none,
+          l5: none,
         });
     }
     if (!serverOpen || !sessionOpen) continue;
     const wid = idNumber(w.id);
     const tint = tintImage(w.color);
+    // Flair, while the view's path budget lasts (src/flair.ts).
+    let flair = shown && !flairSwitchOff(w.flairSwitch) ? flairIndex(w.flair) : -1;
+    if (flair >= 0) {
+      const cost = model.flairCost[flair] ?? FLAIR_BUDGET;
+      if (spent + cost > FLAIR_BUDGET) flair = -1;
+      else spent += cost;
+    }
+    const fw = model.flairW;
     out.push({
       key: serverNo * 1000000 + (wid >= 0 && wid <= 999999 ? Math.trunc(wid) : 0),
       index,
@@ -958,9 +1121,60 @@ export function rows(model: Model): readonly Row[] {
       waiting: w.agent === "waiting",
       busy: w.agent === "active",
       tint: tint >= 0 && tint <= 12 ? Math.trunc(tint) : 0,
+      flair: flair >= 0 && flair <= 99 ? Math.trunc(flair) : -1,
+      fl: flair >= 0,
+      f1: slotIcon(flair, fw, 0),
+      f2: slotIcon(flair, fw, 1),
+      f3: slotIcon(flair, fw, 2),
+      f4: slotIcon(flair, fw, 3),
+      f5: slotIcon(flair, fw, 4),
+      l1: slotLabel(flair, fw, 0),
+      l2: slotLabel(flair, fw, 1),
+      l3: slotLabel(flair, fw, 2),
+      l4: slotLabel(flair, fw, 3),
+      l5: slotLabel(flair, fw, 4),
     });
   }
   return out;
+}
+
+// --- Flair channels (the SDK calls these) ------------------------------------------
+
+/** Which flairs (FLAIRS order) the sidebar shows now. */
+function flairsInUse(model: Model): boolean[] {
+  const out: boolean[] = [];
+  for (let f = 0; f < FLAIRS.length; f++) out.push(false);
+  for (const r of rows(model)) if (r.flair >= 0 && r.flair < out.length) out[r.flair] = true;
+  return out;
+}
+
+/** The vector icons the shown flairs draw (src/flair.ts). */
+export function canvasIcons(model: Model): readonly CanvasIconDefinition[] {
+  return flairIcons(flairsInUse(model), model.flairW, model.dark);
+}
+
+/**
+ * One looping animation per flair layer on the sidebar. The SDK finds a
+ * layer by its icon's label and how many icons with that label come before
+ * it, so this walks the rows in the order app.native draws them.
+ */
+export function canvasAnimations(model: Model): readonly CanvasAnimation[] {
+  const out: CanvasAnimation[] = [];
+  const rs = rows(model);
+  for (let i = 0; i < rs.length; i++) {
+    const f = rs[i]?.flair ?? -1;
+    if (f < 0) continue;
+    let n = 0; // rows above with the same flair: the layers' occurrence index
+    for (let j = 0; j < i; j++) if ((rs[j]?.flair ?? -1) === f) n++;
+    for (const layer of flairLayers(f, model.flairW)) if (layer.ms > 0) out.push(flairAnimation(layer, n));
+  }
+  return out;
+}
+
+/** Frames report the view's width; the flair width follows the sidebar. */
+export function frameMsg(model: Model, frame: FrameEvent): Msg | null {
+  if (!(frame.width > 0)) return null;
+  return flairWidth(frame.width, model.split) === model.flairW ? null : { kind: "view_size", width: frame.width };
 }
 
 export interface PaletteRow {
@@ -1023,6 +1237,37 @@ export function colorOpen(model: Model): boolean {
   return model.dialog === "color";
 }
 
+export interface FlairRow {
+  readonly key: number;
+  readonly index: number; // into FLAIRS: the set_flair payload
+  readonly label: Bytes; // "● " marks the window's current flair
+  readonly note: Bytes; // what txn draws
+}
+
+/** The flair picker: one row per HexoKit flair name that matches the filter. */
+export function flairRows(model: Model): readonly FlairRow[] {
+  const out: FlairRow[] = [];
+  const w = findWin(model, model.act);
+  const current = w === null ? -1 : flairIndex(w.flair);
+  for (let f = 0; f < FLAIRS.length; f++) {
+    if (!flairMatch(model, f)) continue;
+    const i = f >= 0 && f <= 99 ? Math.trunc(f) : 0;
+    const name = asciiBytes(FLAIRS[f] ?? "");
+    out.push({ key: i + 1, index: i, label: i === current ? concat([utf8Bytes("● "), name]) : name, note: utf8Bytes(FLAIR_NOTES[f] ?? "") });
+  }
+  return out;
+}
+
+export function flairOpen(model: Model): boolean {
+  return model.dialog === "flair";
+}
+
+/** The picker's "No flair" button; "● " when the window has none. */
+export function noFlairLabel(model: Model): Bytes {
+  const w = findWin(model, model.act);
+  return w !== null && flairIndex(w.flair) < 0 ? utf8Bytes("● No flair") : utf8Bytes("No flair");
+}
+
 /** The picker's "No colour" button; "● " when the window has none. */
 export function noColorLabel(model: Model): Bytes {
   const w = findWin(model, model.act);
@@ -1077,7 +1322,7 @@ export function statusText(model: Model): Bytes {
 
 // Dialog bindings.
 export function dialogOpen(model: Model): boolean {
-  return model.dialog !== "none" && model.dialog !== "palette" && model.dialog !== "color";
+  return model.dialog !== "none" && model.dialog !== "palette" && model.dialog !== "color" && model.dialog !== "flair";
 }
 export function paletteOpen(model: Model): boolean {
   return model.dialog === "palette";
@@ -1104,6 +1349,8 @@ export function dialogTitle(model: Model): Bytes {
       return utf8Bytes("New tmux server");
     case "color":
       return concat([utf8Bytes('Colour for "'), model.actName, utf8Bytes('"')]);
+    case "flair":
+      return concat([utf8Bytes('Flair for "'), model.actName, utf8Bytes('"')]);
     case "palette":
     case "none":
       return new Uint8Array(0);
