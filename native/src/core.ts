@@ -230,14 +230,16 @@ export function subscriptions(_model: Model): Sub<Msg> {
 
 // --- tmux -------------------------------------------------------------------
 
-// Every script starts with this: Finder starts apps with a short PATH, and
-// an app started from inside tmux must not look like a nested client.
+// Every script starts with this: Finder and Spotlight start apps with a short
+// PATH and no LANG. Without a UTF-8 locale the tmux client draws every
+// non-ASCII character as "_", so fall back to en_US.UTF-8. An app started
+// from inside tmux must not look like a nested client.
 // Values reach the script as "$1", "$2", … and are never spliced into it.
 function sh(script: Bytes): Bytes[] {
   return [
     asciiBytes("/bin/sh"),
     asciiBytes("-c"),
-    concat([asciiBytes('PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; unset TMUX TMUX_PANE; T=$(printf "\\t"); '), script]),
+    concat([asciiBytes('PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; [ -n "$LC_ALL$LC_CTYPE$LANG" ] || export LANG=en_US.UTF-8; unset TMUX TMUX_PANE; T=$(printf "\\t"); '), script]),
     asciiBytes("txn"),
   ];
 }

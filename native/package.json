@@ -10,6 +10,7 @@
   "scripts": {
     "check": "sh scripts/native.sh check",
     "build": "sh scripts/native.sh build --yes",
+    "app": "sh scripts/app.sh",
     "dev": "sh scripts/native.sh dev --yes",
     "test": "sh scripts/native.sh test --yes"
   },
