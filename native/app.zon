@@ -1,7 +1,7 @@
 .{
     .id = "io.github.anshprat.txn",
     .name = "txn",
-    .display_name = "txn",
+    .display_name = "txdeck",
     .description = "Every tmux server, session and window on this machine, with a live terminal. A native stand-in for the HexoKit dashboard.",
     .version = "0.1.0",
     .icons = .{"assets/icon.png"},
@@ -34,7 +34,7 @@
         .windows = .{
             .{
                 .label = "main",
-                .title = "txn",
+                .title = "txdeck",
                 .width = 1400,
                 .height = 860,
                 .min_width = 820,

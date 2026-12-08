@@ -819,7 +819,7 @@ export function update(model: Model, msg: Msg): Model | [Model, Cmd<Msg>] {
     case "create":
       return [m, Cmd.spawn(s.fx.argv, { collect: true, exit: "created", err: "act_err" })];
     case "notify":
-      return [m, Cmd.showNotification({ id: asciiBytes("txn-waiting"), title: s.fx.title, subtitle: asciiBytes("txn"), body: s.fx.body })];
+      return [m, Cmd.showNotification({ id: asciiBytes("txn-waiting"), title: s.fx.title, subtitle: asciiBytes("txdeck"), body: s.fx.body })];
   }
 }
 

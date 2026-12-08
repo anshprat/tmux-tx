@@ -85,11 +85,16 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
 
 ```sh
 cd native
-npm run app            # build, make txn.app, put it in ~/Applications
+npm run app            # build, make txdeck.app, put it in ~/Applications
 ```
 
-Then press Cmd+Space and type `txn`. Spotlight, Launchpad and the Dock can
-start txn without a terminal. Run `npm run app` again after a change.
+Then press Cmd+Space and type `txdeck`. Spotlight, Launchpad and the Dock
+can start it without a terminal. Run `npm run app` again after a change.
+
+- The app is named txdeck because Spotlight shows the TXN stock (Texas
+  Instruments) for `txn`. The executable, the build output
+  (`zig-out/bin/txn`) and the app id (`io.github.anshprat.txn`) keep the
+  old name. `npm run app` removes an old `txn.app`.
 
 - `scripts/app.sh` builds a normal binary, then runs `native package
   --target macos --signing adhoc`. Ad-hoc signing is enough on the machine
