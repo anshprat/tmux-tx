@@ -7,9 +7,9 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const HOME = "/Users/t";
 
-// One list-windows line: W server sid session wid index name states path panes note
-function line(server: string, sid: string, session: string, wid: string, index: number, name: string, states = " ", path = `${HOME}/src`, panes = 1, note = ""): string {
-  return ["W", server, sid, session, wid, String(index), name, states, path, String(panes), note].join("\t");
+// One list-windows line: W server sid session wid index name states path panes color note
+function line(server: string, sid: string, session: string, wid: string, index: number, name: string, states = " ", path = `${HOME}/src`, panes = 1, note = "", color = ""): string {
+  return ["W", server, sid, session, wid, String(index), name, states, path, String(panes), color, note].join("\t");
 }
 
 const LIST = [
@@ -286,6 +286,86 @@ test("opening a window in a folded group unfolds it", async () => {
     snap = await app.menu("txn.next_waiting");
     assert.equal(target(snap, "sel"), "alpha:$0:@1");
     assert.deepEqual(items(snap), ["0 editor", "1 agent", "0 todo", "0 logs"]);
+  } finally {
+    await app.close();
+  }
+});
+
+// --- Window colours (HexoKit's @rk_win_color) ------------------------------------
+
+const COLOURED = [
+  line("alpha", "$0", "work", "@0", 0, "editor", " ", `${HOME}/src`, 1, "", "blue"),
+  line("alpha", "$0", "work", "@1", 1, "agent", " ", `${HOME}/src`, 1, "", "1+3"),
+  line("alpha", "$1", "notes", "@2", 0, "todo", " ", `${HOME}/notes`, 1, "", "teal-dark"),
+  line("beta", "$0", "ops", "@0", 0, "logs", " ", `${HOME}/src`, 1, "", "bogus"),
+].join("\n") + "\n";
+
+async function coloured(): Promise<{ app: NativeApp; snap: NativeSnapshot }> {
+  const app = await NativeApp.start({ environment: [{ name: "HOME", value: HOME }], wallMs: 1000 });
+  let snap = await app.snapshot();
+  const list = spawnWith(snap, "list-windows");
+  assert.ok(list);
+  snap = await app.spawnExit(list.key, 0, "exited", enc.encode(COLOURED));
+  return { app, snap };
+}
+
+function picked(snap: NativeSnapshot): string[] {
+  return snap.widgets.filter(w => w.role === "group" && w.name.startsWith("● ")).map(w => w.name);
+}
+
+test("the colour picker reads HexoKit's colour names and older ANSI values", async () => {
+  const { app, snap: first } = await coloured();
+  try {
+    // "blue" as is; "1+3" is HexoKit's old orange; shades show as the family; junk is no colour.
+    const want: Record<string, string[]> = { "0 editor": ["● blue"], "1 agent": ["● orange"], "0 todo": ["● teal"], "0 logs": [] };
+    let snap = first;
+    for (const [row, mark] of Object.entries(want)) {
+      snap = await menuItem(app, snap, row, "Colour…");
+      assert.equal(snap.model.dialog, "color");
+      assert.deepEqual(picked(snap), mark, row);
+      snap = await app.key("txn-canvas", "escape");
+      assert.equal(snap.model.dialog, "none");
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("picking a colour writes @rk_win_color; No colour unsets it", async () => {
+  const { app, snap: first } = await coloured();
+  try {
+    let snap = await menuItem(app, first, "0 todo", "Colour…");
+    assert.ok(snap.widgets.some(w => w.name === 'Colour for "todo"'));
+    snap = await app.click(findWidget(snap, { role: "group", name: "red" }));
+    assert.equal(snap.model.dialog, "none");
+    const set = spawnWith(snap, "@rk_win_color");
+    assert.ok(set, "set-option spawned");
+    assert.match(argvText(set), /set-option -w -t "\$2" @rk_win_color "\$3".* alpha @2 red$/);
+    const todo = (snap.model.windows as Record<string, unknown>[]).find(w => text(w.name) === "todo");
+    assert.equal(text(todo?.color), "red", "the row recolours before tmux lists again");
+
+    snap = await app.spawnExit(set.key, 0, "exited", new Uint8Array(0));
+    snap = await menuItem(app, snap, "0 editor", "Colour…");
+    snap = await app.click(findWidget(snap, { role: "button", name: "No colour" }));
+    const unset = snap.effects.spawns.find(s => argvText(s).includes("set-option -w -u"));
+    assert.ok(unset, "set-option -u spawned");
+    assert.match(argvText(unset), / alpha @0$/);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the picker filters colours; Enter picks the first match", async () => {
+  const { app, snap: first } = await coloured();
+  try {
+    let snap = await menuItem(app, first, "0 logs", "Colour…");
+    snap = await app.setText(findWidget(snap, { role: "textbox", name: "Find a colour" }), "MAG");
+    assert.deepEqual(snap.widgets.filter(w => w.role === "group" && w.name === "magenta").length, 1);
+    assert.ok(!snap.widgets.some(w => w.role === "group" && w.name === "red"));
+    snap = await app.key("txn-canvas", "enter");
+    const set = spawnWith(snap, "@rk_win_color");
+    assert.ok(set);
+    assert.match(argvText(set), / beta @0 magenta$/);
   } finally {
     await app.close();
   }

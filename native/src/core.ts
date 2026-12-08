@@ -38,7 +38,8 @@ export type Dialog =
   | "kill_window"
   | "kill_session"
   | "new_session"
-  | "new_server";
+  | "new_server"
+  | "color"; // the window colour picker
 
 /** One tmux window, as the list script reports it. */
 export interface Win {
@@ -52,6 +53,7 @@ export interface Win {
   readonly since: number; // epoch seconds of that state
   readonly path: Bytes; // folder of the active pane
   readonly panes: number;
+  readonly color: Bytes; // HexoKit's @rk_win_color: "blue", "blue-dark", "1+3", …
   readonly note: Bytes; // HexoKit's @rk_win_note ("<epoch>:<text>")
 }
 
@@ -120,6 +122,9 @@ export type Msg =
   | { readonly kind: "new_window_here" }
   | { readonly kind: "ask_rename_window"; readonly index: number }
   | { readonly kind: "ask_kill_window"; readonly index: number }
+  | { readonly kind: "ask_color"; readonly index: number }
+  | { readonly kind: "set_color"; readonly index: number } // into TINT_FAMILIES
+  | { readonly kind: "clear_color" }
   | { readonly kind: "ask_rename_session"; readonly index: number }
   | { readonly kind: "ask_kill_session"; readonly index: number }
   | { readonly kind: "ask_new_session"; readonly index: number }
@@ -241,7 +246,7 @@ function sh(script: Bytes): Bytes[] {
 function listArgv(): Bytes[] {
   return sh(
     asciiBytes(
-      'd="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"; for s in "$d"/*; do [ -S "$s" ] || continue; n="${s##*/}"; case " ${TX_SKIP_SERVERS:-rk-daemon} " in *" $n "*) continue ;; esac; tmux -L "$n" list-windows -a -F "W\t$n\t#{session_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{P:#{@rk_pane_agent_state} }\t#{pane_current_path}\t#{window_panes}\t#{@rk_win_note}" 2>/dev/null; done; exit 0',
+      'd="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"; for s in "$d"/*; do [ -S "$s" ] || continue; n="${s##*/}"; case " ${TX_SKIP_SERVERS:-rk-daemon} " in *" $n "*) continue ;; esac; tmux -L "$n" list-windows -a -F "W\t$n\t#{session_id}\t#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{P:#{@rk_pane_agent_state} }\t#{pane_current_path}\t#{window_panes}\t#{@rk_win_color}\t#{@rk_win_note}" 2>/dev/null; done; exit 0',
     ),
   );
 }
@@ -285,6 +290,15 @@ function renameSessionArgv(t: Target, name: Bytes): Bytes[] {
   return [...sh(asciiBytes('tmux -L "$1" rename-session -t "$2" "$3"')), t.server, t.sessionId, name];
 }
 
+// HexoKit's sidebar colour. `rk tab color` writes the same option.
+function setColorArgv(t: Target, value: Bytes): Bytes[] {
+  return [...sh(asciiBytes('tmux -L "$1" set-option -w -t "$2" @rk_win_color "$3"')), t.server, t.id, value];
+}
+
+function clearColorArgv(t: Target): Bytes[] {
+  return [...sh(asciiBytes('tmux -L "$1" set-option -w -u -t "$2" @rk_win_color')), t.server, t.id];
+}
+
 function killWindowArgv(t: Target): Bytes[] {
   return [...sh(asciiBytes('tmux -L "$1" kill-window -t "$2"')), t.server, t.id];
 }
@@ -316,7 +330,7 @@ export function parseList(output: Bytes): Win[] {
   const out: Win[] = [];
   for (const line of splitOn(output, 10)) {
     const f = splitOn(line, 9);
-    if (f.length < 11) continue;
+    if (f.length < 12) continue;
     const tag = f[0] ?? new Uint8Array(0);
     if (!eq(tag, asciiBytes("W"))) continue;
     const session = f[3] ?? new Uint8Array(0);
@@ -347,7 +361,8 @@ export function parseList(output: Bytes): Win[] {
       since,
       path: f[8] ?? new Uint8Array(0),
       panes: np >= 0 && np <= 100000 ? Math.trunc(np) : 0,
-      note: f[10] ?? new Uint8Array(0),
+      color: f[10] ?? new Uint8Array(0),
+      note: f[11] ?? new Uint8Array(0),
     });
   }
   return out;
@@ -399,6 +414,62 @@ function validServer(name: Bytes): boolean {
     if (!ok) return false;
   }
   return true;
+}
+
+// --- Window colours -----------------------------------------------------------
+// HexoKit's colour families. app.zon registers assets/tint-<family>.png as
+// image id 1..11 in this order, and tint-grey.png as id 12
+// (scripts/tints.py). A TypeScript view cannot crop one image, and an app has
+// 16 image slots, so HexoKit's -light/-dark shades show as the family colour.
+const TINT_FAMILIES: readonly string[] = ["red", "orange", "amber", "olive", "green", "teal", "blue", "violet", "purple", "magenta", "slate"];
+// HexoKit's older ANSI values ("a" or "a+b"), in the same order.
+const TINT_LEGACY_A: readonly number[] = [1, 1, 3, 1, 2, 6, 4, 4, 1, 5, 3];
+const TINT_LEGACY_B: readonly number[] = [-1, 3, -1, 2, -1, -1, -1, 5, 4, -1, 4];
+const TINT_GREY = 11; // "8"
+
+function trimmed(b: Bytes): Bytes {
+  let s = 0;
+  let e = b.length;
+  while (s < e && (b[s] === 32 || b[s] === 9)) s++;
+  while (e > s && (b[e - 1] === 32 || b[e - 1] === 9)) e--;
+  return b.subarray(s, e);
+}
+
+/** The colour of a @rk_win_color value: 0..10 a family, 11 grey, -1 none. */
+export function tintIndex(color: Bytes): number {
+  const v = trimmed(color);
+  if (v.length === 0) return -1;
+  for (let f = 0; f < TINT_FAMILIES.length; f++) {
+    const name = TINT_FAMILIES[f] ?? "";
+    if (eq(v, asciiBytes(name)) || eq(v, asciiBytes(`${name}-light`)) || eq(v, asciiBytes(`${name}-dark`))) return f;
+  }
+  const parts = splitOn(v, 43); // "+"
+  if (parts.length > 2) return -1;
+  const a = parseNat(trimmed(parts[0] ?? new Uint8Array(0)));
+  const b = parts.length === 2 ? parseNat(trimmed(parts[1] ?? new Uint8Array(0))) : -1;
+  if (a < 0 || (parts.length === 2 && b < 0)) return -1;
+  if (a === 8 && parts.length === 1) return TINT_GREY;
+  for (let f = 0; f < TINT_FAMILIES.length; f++) {
+    if (TINT_LEGACY_A[f] === a && TINT_LEGACY_B[f] === b) return f;
+  }
+  return -1;
+}
+
+/** The app.zon image id that paints a colour, or 0 (draws nothing). */
+function tintImage(color: Bytes): number {
+  const t = tintIndex(color);
+  return t >= 0 && t <= TINT_GREY ? Math.trunc(t + 1) : 0;
+}
+
+/** Whether a colour family's name contains the picker's filter text. */
+function colorMatch(model: Model, family: string): boolean {
+  return model.field.text.length === 0 || containsIgnoreCase(asciiBytes(family), model.field.text);
+}
+
+function recolored(model: Model, t: Target, color: Bytes): Model {
+  const windows: Win[] = [];
+  for (const w of model.windows) windows.push(same(targetOf(w), t) ? { ...w, color } : w);
+  return { ...model, windows };
 }
 
 // --- Effects as data ----------------------------------------------------------
@@ -538,6 +609,9 @@ function confirm(model: Model): Step {
       return { model: closed(model), fx: { kind: "run", argv: renameSessionArgv(t, name) } };
     case "kill_window":
       return { model: closed(model), fx: { kind: "run", argv: killWindowArgv(t) } };
+    case "color":
+      for (const family of TINT_FAMILIES) if (colorMatch(model, family)) return setColor(model, family);
+      return hinted(model, "No colour matches.");
     case "kill_session": {
       const ours = eq(model.shown.server, t.server) && eq(model.shown.sessionId, t.sessionId);
       return { model: closed(model), fx: { kind: "run", argv: killSessionArgv(t, ours ? model.group : new Uint8Array(0)) } };
@@ -549,6 +623,12 @@ function confirm(model: Model): Step {
       if (!validServer(name)) return hinted(model, 'Use letters, digits, "-" and "_" only.');
       return { model: closed(model), fx: { kind: "create", argv: newSessionArgv(name, asciiBytes("main")) } };
   }
+}
+
+/** Give the picker's window a colour family, as HexoKit stores it ("blue"). */
+function setColor(model: Model, family: string): Step {
+  const value = asciiBytes(family);
+  return { model: recolored(closed(model), model.act, value), fx: { kind: "run", argv: setColorArgv(model.act, value) } };
 }
 
 /** After a list: alert on windows that started waiting since the last list. */
@@ -666,6 +746,19 @@ function step(model: Model, msg: Msg): Step {
       const w = winAt(model, msg.index);
       return w === null ? stay(model) : openDialog(model, "kill_window", w, w.name, new Uint8Array(0));
     }
+    case "ask_color": {
+      const w = winAt(model, msg.index);
+      return w === null ? stay(model) : openDialog(model, "color", w, w.name, new Uint8Array(0));
+    }
+    case "set_color": {
+      if (model.dialog !== "color") return stay(model);
+      const c = msg.index;
+      if (!(c >= 0 && c < TINT_FAMILIES.length)) return stay(closed(model));
+      return setColor(model, TINT_FAMILIES[Math.trunc(c)] ?? "slate");
+    }
+    case "clear_color":
+      if (model.dialog !== "color") return stay(model);
+      return { model: recolored(closed(model), model.act, new Uint8Array(0)), fx: { kind: "run", argv: clearColorArgv(model.act) } };
     case "ask_rename_session": {
       const w = winAt(model, msg.index);
       return w === null ? stay(model) : openDialog(model, "rename_session", w, w.session, w.session);
@@ -744,6 +837,7 @@ export interface Row {
   readonly selected: boolean;
   readonly waiting: boolean;
   readonly busy: boolean;
+  readonly tint: number; // window rows: the colour's image id, or 0 (no colour)
 }
 
 function glyphOf(a: Agent): Bytes {
@@ -819,6 +913,7 @@ export function rows(model: Model): readonly Row[] {
         selected: false,
         waiting: c.serverWaiting > 0,
         busy: false,
+        tint: 0,
       });
     }
     if (newSession && c !== null) {
@@ -840,10 +935,12 @@ export function rows(model: Model): readonly Row[] {
           selected: false,
           waiting: !sessionOpen && c.sessionWaiting > 0,
           busy: false,
+          tint: 0,
         });
     }
     if (!serverOpen || !sessionOpen) continue;
     const wid = idNumber(w.id);
+    const tint = tintImage(w.color);
     out.push({
       key: serverNo * 1000000 + (wid >= 0 && wid <= 999999 ? Math.trunc(wid) : 0),
       index,
@@ -858,6 +955,7 @@ export function rows(model: Model): readonly Row[] {
       selected: same(targetOf(w), model.sel),
       waiting: w.agent === "waiting",
       busy: w.agent === "active",
+      tint: tint >= 0 && tint <= 12 ? Math.trunc(tint) : 0,
     });
   }
   return out;
@@ -895,6 +993,38 @@ export function paletteRows(model: Model): readonly PaletteRow[] {
     });
   }
   return out;
+}
+
+export interface ColorRow {
+  readonly key: number;
+  readonly index: number; // into TINT_FAMILIES: the set_color payload
+  readonly tint: number; // the colour's image id
+  readonly label: Bytes; // "● " marks the window's current colour
+}
+
+/** The colour picker: one row per HexoKit colour family that matches the filter. */
+export function colorRows(model: Model): readonly ColorRow[] {
+  const out: ColorRow[] = [];
+  const w = findWin(model, model.act);
+  const current = w === null ? -1 : tintIndex(w.color);
+  for (let f = 0; f < TINT_FAMILIES.length; f++) {
+    const family = TINT_FAMILIES[f] ?? "slate";
+    if (!colorMatch(model, family)) continue;
+    const i = f >= 0 && f <= 10 ? Math.trunc(f) : 0;
+    const name = utf8Bytes(family);
+    out.push({ key: i + 1, index: i, tint: i + 1, label: i === current ? concat([utf8Bytes("● "), name]) : name });
+  }
+  return out;
+}
+
+export function colorOpen(model: Model): boolean {
+  return model.dialog === "color";
+}
+
+/** The picker's "No colour" button; "● " when the window has none. */
+export function noColorLabel(model: Model): Bytes {
+  const w = findWin(model, model.act);
+  return w !== null && tintIndex(w.color) < 0 ? utf8Bytes("● No colour") : utf8Bytes("No colour");
 }
 
 export function title(model: Model): Bytes {
@@ -945,7 +1075,7 @@ export function statusText(model: Model): Bytes {
 
 // Dialog bindings.
 export function dialogOpen(model: Model): boolean {
-  return model.dialog !== "none" && model.dialog !== "palette";
+  return model.dialog !== "none" && model.dialog !== "palette" && model.dialog !== "color";
 }
 export function paletteOpen(model: Model): boolean {
   return model.dialog === "palette";
@@ -970,6 +1100,8 @@ export function dialogTitle(model: Model): Bytes {
       return concat([utf8Bytes('New session on "'), model.actName, utf8Bytes('"')]);
     case "new_server":
       return utf8Bytes("New tmux server");
+    case "color":
+      return concat([utf8Bytes('Colour for "'), model.actName, utf8Bytes('"')]);
     case "palette":
     case "none":
       return new Uint8Array(0);

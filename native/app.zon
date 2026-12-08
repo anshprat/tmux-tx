@@ -5,6 +5,21 @@
     .description = "Every tmux server, session and window on this machine, with a live terminal. A native stand-in for the HexoKit dashboard.",
     .version = "0.1.0",
     .icons = .{"assets/icon.png"},
+    // Window colour swatches (scripts/tints.py), ids in src/core.ts TINT_FAMILIES order.
+    .assets = .{ .images = .{
+        .{ .id = 1, .path = "assets/tint-red.png" },
+        .{ .id = 2, .path = "assets/tint-orange.png" },
+        .{ .id = 3, .path = "assets/tint-amber.png" },
+        .{ .id = 4, .path = "assets/tint-olive.png" },
+        .{ .id = 5, .path = "assets/tint-green.png" },
+        .{ .id = 6, .path = "assets/tint-teal.png" },
+        .{ .id = 7, .path = "assets/tint-blue.png" },
+        .{ .id = 8, .path = "assets/tint-violet.png" },
+        .{ .id = 9, .path = "assets/tint-purple.png" },
+        .{ .id = 10, .path = "assets/tint-magenta.png" },
+        .{ .id = 11, .path = "assets/tint-slate.png" },
+        .{ .id = 12, .path = "assets/tint-grey.png" },
+    } },
     .platforms = .{ "macos", "linux" },
     // command: tmux itself (listing, actions, and the terminal's attach).
     .permissions = .{ "view", "command", "notifications" },
