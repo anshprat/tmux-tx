@@ -9,11 +9,14 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 dest="${TXN_APP_DIR:-$HOME/Applications}"
 cd "$here"
 sh scripts/native.sh build --yes -Dautomation=false
-rm -rf dist/txn.app
-sh scripts/native.sh package --target macos --signing adhoc --output dist/txn.app
+# Package in a temp folder: Spotlight indexes the repo, and a second txn.app
+# there would show up next to the installed one.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+sh scripts/native.sh package --target macos --signing adhoc --output "$tmp/txn.app"
 mkdir -p "$dest"
 rm -rf "$dest/txn.app.new"
-ditto dist/txn.app "$dest/txn.app.new"
+ditto "$tmp/txn.app" "$dest/txn.app.new"
 rm -rf "$dest/txn.app"
 mv "$dest/txn.app.new" "$dest/txn.app"
 # Tell LaunchServices and Spotlight now, not at the next scan.
