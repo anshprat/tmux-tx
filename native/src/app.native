@@ -1,8 +1,8 @@
 <!-- txn: the sidebar lists every tmux server, session and window; the
      right side is a live terminal on the selected window, with a header
      and a status line. Right-click a row for its actions. A dialog (names
-     and kill confirmations), the colour picker and the Cmd+K palette sit
-     on top as overlays. -->
+     and kill confirmations), the colour and flair pickers and the Cmd+K
+     palette sit on top as overlays. -->
 <stack>
   <column grow="1" background="background">
     <split grow="1" value="{split}" on-resize="split_resized">
@@ -65,6 +65,20 @@
                 <list-item key="{r.key}" height="28" padding="0" cross="center" selected="{r.selected}" on-press="pick:{r.index}" role="listitem" label="{r.label}">
                   <stack grow="1" height="28">
                     <image image="{r.tint}" grow="1" height="28" label="Window colour" />
+                    <if test="{r.fl}">
+                      <!-- HexoKit's flair (@rk_win_flair): up to five moving vector
+                           layers (src/flair.ts). A ghost card draws nothing and
+                           clips the layers to the row (patches/sdk-flair.patch). -->
+                      <card variant="ghost" padding="0" grow="1" height="28">
+                        <stack grow="1" height="28">
+                          <icon name="{r.f1}" width="1600" height="28" label="{r.l1}" />
+                          <icon name="{r.f2}" width="1600" height="28" label="{r.l2}" />
+                          <icon name="{r.f3}" width="1600" height="28" label="{r.l3}" />
+                          <icon name="{r.f4}" width="1600" height="28" label="{r.l4}" />
+                          <icon name="{r.f5}" width="1600" height="28" label="{r.l5}" />
+                        </stack>
+                      </card>
+                    </if>
                     <row grow="1" height="28" padding="8" gap="8" cross="center">
                       <spacer width="14" />
                       <if test="{r.waiting}">
@@ -85,6 +99,7 @@
                   <context-menu>
                     <menu-item on-press="ask_rename_window:{r.index}">Rename window…</menu-item>
                     <menu-item on-press="ask_color:{r.index}">Colour…</menu-item>
+                    <menu-item on-press="ask_flair:{r.index}">Flair…</menu-item>
                     <menu-item on-press="new_window:{r.index}">New window</menu-item>
                     <separator />
                     <menu-item on-press="ask_kill_window:{r.index}">Kill window…</menu-item>
@@ -161,6 +176,35 @@
             <row gap="8" cross="center">
               <button size="sm" variant="ghost" on-press="clear_color" label="No colour">{noColorLabel}</button>
               <text size="sm" foreground="text_muted" grow="1">Same as HexoKit · Esc cancels</text>
+            </row>
+          </column>
+        </dialog>
+      </column>
+    </panel>
+  </if>
+  <if test="{flairOpen}">
+    <panel background="scrim" on-press="cancel" label="Flair backdrop">
+      <column main="center" cross="center">
+        <dialog width="420" height="460" label="{dialogTitle}" on-dismiss="cancel">
+          <column padding="14" gap="4">
+            <text>{dialogTitle}</text>
+            <search-field text="{fieldText}" placeholder="Filter, then Enter" autofocus="true" on-input="field_edit" on-submit="confirm" label="Find a flair" />
+            <if test="{hasHint}">
+              <text size="sm" foreground="destructive">{hintText}</text>
+            </if>
+            <scroll grow="1">
+              <list label="Flairs" role="list">
+                <for each="flairRows" as="f" key="key">
+                  <list-item key="{f.key}" height="28" padding="8" gap="10" cross="center" on-press="set_flair:{f.index}" role="listitem" label="{f.label}">
+                    <text width="110" wrap="false">{f.label}</text>
+                    <text size="sm" foreground="text_muted" grow="1" wrap="false">{f.note}</text>
+                  </list-item>
+                </for>
+              </list>
+            </scroll>
+            <row gap="8" cross="center">
+              <button size="sm" variant="ghost" on-press="clear_flair" label="No flair">{noFlairLabel}</button>
+              <text size="sm" foreground="text_muted" grow="1">HexoKit's names · Esc cancels</text>
             </row>
           </column>
         </dialog>

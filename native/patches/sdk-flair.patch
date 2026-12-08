@@ -1,0 +1,191 @@
+tmux-tx: what txn's window flair needs from the Native SDK 0.11.1.
+1. `<card variant="ghost">` paints no background, border or title. A card
+   clips its children, so a ghost card is an invisible clip container for
+   the moving flair layers (markup has no clip attribute).
+2. A rebuild declares every canvas animation again with the frame's
+   timestamp, so a looping animation restarted on each model update (txn
+   updates every 2 s). Keep the start time of an unchanged declaration.
+3. The runtime installed `canvasIcons` once, at boot. txn's flair icons
+   depend on the model (flairs in use, sidebar width, light or dark), so
+   install them again after each update when their content changed.
+4. A looping render animation asks for a frame at the display rate (120 Hz
+   on ProMotion), and each frame plans the whole canvas. Pace frames that
+   only animations asked for at 15 Hz, and at 2 Hz while the app is in the
+   background. Input, terminal output and model changes invalidate the
+   view and keep the display rate.
+Applied by scripts/native.sh.
+
+--- a/src/primitives/canvas/widget_render_surfaces.zig
++++ b/src/primitives/canvas/widget_render_surfaces.zig
+@@ -150,6 +150,10 @@
+ }
+ 
+ pub fn emitCardWidgetChrome(builder: *Builder, widget: Widget, tokens: DesignTokens) Error!void {
++    // tmux-tx patch: `<card variant="ghost">` paints no background,
++    // border or title. A card clips its children, so a ghost card is an
++    // invisible clip container (markup has no clip attribute).
++    if (widget.variant == .ghost) return;
+     if (tokens.control_geometry_policy != null) return recipe.emit(.card, builder, widget, tokens, surfaceControlVisualTokens(widget, tokens), tokens.radius.lg);
+     const visual = surfaceControlVisualTokens(widget, tokens);
+     const radius = controlRadius(widget, visual, tokens.radius.lg);
+--- a/src/runtime/core.zig
++++ b/src/runtime/core.zig
+@@ -297,6 +297,11 @@
+     next_window_id: platform.WindowId = 2,
+     next_view_id: platform.ViewId = 1,
+     invalidated: bool = true,
++    // tmux-tx patch: the pending frame was asked for only by looping
++    // render animations (no state change since). See `invalidateFor` and
++    // UiApp.handleFrame.
++    tx_animation_only_frame: bool = false,
++    tx_animation_frame_ns: u64 = 0,
+     /// Whether the platform currently reports the app ACTIVE (frontmost
+     /// on macOS — the state the `.app_activated`/`.app_deactivated`
+     /// lifecycle events flip). Stamped in the dispatch loop from those
+@@ -672,6 +677,7 @@
+     }
+ 
+     pub fn invalidateFor(self: *Runtime, reason: InvalidationReason, dirty_region: ?geometry.RectF) void {
++        self.tx_animation_only_frame = false;
+         self.invalidated = true;
+         self.last_invalidation_reason = reason;
+         if (dirty_region) |region| {
+--- a/src/runtime/canvas_frame.zig
++++ b/src/runtime/canvas_frame.zig
+@@ -1610,6 +1610,13 @@
+                     // their click endpoints and then park until unrelated
+                     // input happens to wake the view.
+                     try requestCanvasFrameForView(self, index);
++                    // tmux-tx patch: only looping animations want this
++                    // frame. UiApp.handleFrame paces such frames (15 Hz);
++                    // any invalidation before it clears the mark.
++                    if (!tooltip_intent_armed) {
++                        self.tx_animation_only_frame = true;
++                        self.tx_animation_frame_ns = frame_options.timestamp_ns;
++                    }
+                 }
+             } else {
+                 self.views[index].recordCanvasFrame(canvas_frame);
+--- a/src/runtime/ui_app.zig
++++ b/src/runtime/ui_app.zig
+@@ -3888,6 +3888,22 @@
+             const tree = &(self.tree orelse return);
+             var animations: [canvas_limits.max_canvas_render_animations_per_view]canvas.CanvasRenderAnimation = undefined;
+             const count = animations_fn(&self.model, tree, self.frame_timestamp_ns, &animations);
++            // tmux-tx patch: every rebuild declares the animations again
++            // with this frame's timestamp, so a looping animation restarted
++            // on every model update. Keep the start of a declaration whose
++            // target and parameters did not change.
++            if (runtime.canvasRenderAnimations(window_id, self.options.canvas_label)) |previous| {
++                for (animations[0..count]) |*next| {
++                    for (previous) |old| {
++                        var same = old;
++                        same.start_ns = next.start_ns;
++                        if (std.meta.eql(same, next.*)) {
++                            next.start_ns = old.start_ns;
++                            break;
++                        }
++                    }
++                }
++            } else |_| {}
+             _ = try runtime.setCanvasRenderAnimations(window_id, self.options.canvas_label, animations[0..count]);
+         }
+ 
+@@ -5259,6 +5275,23 @@
+             }
+             // Host-pumped embeds deliver no `.wake`; drain pending effect
+             // results with the frame tick so this frame presents them.
++            // tmux-tx patch: a frame that only looping render animations
++            // asked for comes at the display rate (120 Hz on ProMotion),
++            // and each one plans the whole canvas (about 25% of a core at
++            // 30 Hz). txn's flair rows loop forever, so pace those frames
++            // at 15 Hz, and at 2 Hz while the app is in the background:
++            // skip this one and ask for the next. Any state change, input
++            // or terminal output invalidates the view, which clears the
++            // mark, so those frames keep the display rate.
++            const tx_pace_ns: u64 = if (runtime.app_active) 64 * std.time.ns_per_ms else 480 * std.time.ns_per_ms;
++            if (self.installed and runtime.tx_animation_only_frame and
++                frame_event.timestamp_ns >= runtime.tx_animation_frame_ns and
++                frame_event.timestamp_ns - runtime.tx_animation_frame_ns < tx_pace_ns)
++            {
++                if (runtime.options.platform.services.requestGpuSurfaceFrame(frame_event.window_id, self.options.canvas_label)) |_| {
++                    return;
++                } else |_| {}
++            }
+             self.canvas_window_id = frame_event.window_id;
+             self.frame_timestamp_ns = frame_event.timestamp_ns;
+             const scale = self.normalizedSurfaceScale(frame_event.scale_factor);
+--- a/src/runtime/ts_canvas_icons.zig
++++ b/src/runtime/ts_canvas_icons.zig
+@@ -98,13 +98,59 @@
+                 entries[ordinal] = .{ .name = names[ordinal][0..icon.name.len], .icon = &icons[ordinal] };
+             }
+             canvas.icons.registerAppIcons(entries[0..definitions.len]);
++        }
++
++        // tmux-tx patch: canvasIcons may read the model (txn draws only the
++        // flair icons in use, sized to the sidebar, in the light or dark
++        // palette). The runtime installed them once at boot. Install them
++        // again after each update, but only when their content changed.
++        var installed: ?u64 = null;
++        fn mix(h: *std.hash.Wyhash, f: f32) void {
++            h.update(std.mem.asBytes(&@as(u32, @bitCast(f))));
++        }
++        fn digest(definitions: anytype) !u64 {
++            var h = std.hash.Wyhash.init(0);
++            for (definitions) |raw| {
++                const icon = value(raw);
++                h.update(icon.name);
++                h.update(std.mem.asBytes(&icon.elements.len));
++                const box = try viewBox(icon.viewBox);
++                inline for (.{ "x", "y", "width", "height" }) |field| mix(&h, @field(box, field));
++                for (icon.elements) |raw_element| {
++                    const e = try element(raw_element);
++                    h.update(&[_]u8{@intCast(@intFromEnum(e.verb))});
++                    for (e.points) |p| {
++                        mix(&h, p.x);
++                        mix(&h, p.y);
++                    }
++                }
++                for (icon.shapes) |raw_shape| {
++                    const s = try shape(raw_shape, icon.elements.len);
++                    h.update(std.mem.asBytes(&s.start));
++                    h.update(std.mem.asBytes(&s.len));
++                    inline for (.{ s.style.fill, s.style.stroke }) |p| switch (p) {
++                        .none => h.update("n"),
++                        .current_color => h.update("c"),
++                        .color => |c| {
++                            h.update("k");
++                            inline for (.{ "r", "g", "b", "a" }) |field| mix(&h, @field(c, field));
++                        },
++                    };
++                    mix(&h, s.style.stroke_width);
++                    h.update(&[_]u8{ @intCast(@intFromEnum(s.style.linecap)), @intCast(@intFromEnum(s.style.linejoin)) });
++                }
++            }
++            return h.final();
+         }
+ 
+         pub fn install(model: *const Model) !void {
+             if (comptime @hasDecl(Model, "canvasIcons")) {
+                 const params = @typeInfo(@TypeOf(Model.canvasIcons)).@"fn".params;
+                 const definitions = if (comptime params.len == 1) model.canvasIcons() else model.canvasIcons(core.rt.frameAllocator());
++                const next = try digest(definitions);
++                if (installed == next) return;
+                 try register(definitions);
++                installed = next;
+             }
+         }
+     };
+--- a/src/runtime/ts_ui_app.zig
++++ b/src/runtime/ts_ui_app.zig
+@@ -2373,6 +2373,9 @@
+         fn updateFx(model: *Model, msg: Msg, fx: *Effects) void {
+             Host.dispatch(fx, msg);
+             model.* = Host.runtimeModel().*;
++            // tmux-tx patch: canvasIcons may read the model, so install
++            // the icons again before the rebuild that draws them.
++            @import("ts_canvas_icons.zig").Icons(core, Model).install(model) catch |err| ts_ui_app_log.err("canvas icons: {s}", .{@errorName(err)});
+             if (comptime @hasDecl(core, "nativeEffectPolicy")) {
+                 const plan = compiledFlush(5, false);
+                 lifecycle_flush_after_update = plan[0] == 1;
