@@ -62,6 +62,9 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
 - Native SDK 0.11.1 sends neither the wheel nor clicks to the program. The
   patch `patches/sdk-terminal-mouse.patch` adds both. `scripts/native.sh`
   applies it to the SDK copy in `.sdk/`, and stops if it no longer applies.
+- The wheel follows the macOS scroll direction setting, as in the sidebar
+  and in other terminals. SDK 0.11.1 scrolls a terminal the other way, so
+  the patch also turns that around.
 - With tmux `mouse off`, the wheel scrolls the terminal's own history:
   - Before it attaches, the terminal prints the last 3000 lines of the
     window's tmux history (`capture-pane`).
@@ -190,6 +193,10 @@ Things that cost time and are not obvious from the docs:
   1 MB, `max_scrollback = 1_000_000` bytes), and a click only selects text.
   It does not send wheel or click events to a program that turned on mouse
   reporting. We patch that (see "Scrolling and size").
+- The runtime's wheel delta is positive toward the end of the content (the
+  AppKit host sends `-scrollingDeltaY`). Scroll regions use it that way, but
+  `<terminal>` in 0.11.1 reads a positive delta as "show history", so it
+  scrolls against the user's setting. The patch fixes that too.
 - Markup colours (`background`, `foreground`, …) are theme token names only.
   A binding must be an enum of token names. For any other colour, draw an
   image (`app.zon` `assets.images`, at most 16 slots). The TypeScript view

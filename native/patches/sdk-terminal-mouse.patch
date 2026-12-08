@@ -2,14 +2,17 @@ tmux-tx: send the wheel and plain clicks to programs that turned on mouse
 reporting (tmux `mouse on`, vim, less), like every terminal emulator does.
 Native SDK 0.11.1 only scrolls the emulator's own history on the wheel and
 only selects text on a click. Drags, double/triple clicks and Shift+click
-stay local selection. Applied by scripts/native.sh.
+stay local selection. It also turns the terminal's wheel direction around:
+0.11.1 scrolls it against every other scroll region and the user's
+scroll-direction setting. Applied by scripts/native.sh.
 
 --- a/src/runtime/terminal_session.zig
 +++ b/src/runtime/terminal_session.zig
-@@ -130,6 +130,23 @@
+@@ -129,6 +129,23 @@
+         _ = pty;
          _ = delta_y;
          return false;
-     }
++    }
 +    pub fn wheelReport(self: *DisabledStore, pty: u64, delta_y: f32, x: f32, y: f32) bool {
 +        _ = self;
 +        _ = pty;
@@ -26,14 +29,30 @@ stay local selection. Applied by scripts/native.sh.
 +        _ = y;
 +        _ = click_count;
 +        _ = shift;
-+    }
+     }
      pub fn pointerSelection(self: *DisabledStore, pty: u64, event: PointerSelectionEvent) PointerSelectionResult {
          _ = self;
-         _ = pty;
-@@ -385,6 +402,58 @@
+@@ -375,7 +392,13 @@
+         if (rows == 0) return false;
+         session.wheel_accum -= rows * cell_h;
+         const before = session.scrollbarState().offset;
+-        session.scrollLines(-@as(isize, @intFromFloat(rows)));
++        // tmux-tx patch: the same sign as every other scroll region in
++        // the runtime. The hosts send a positive delta to move the
++        // content toward its end (AppKit: -scrollingDeltaY, which already
++        // follows the user's scroll-direction setting), so a positive
++        // delta goes toward the newest line and a negative one reveals
++        // history. Upstream 0.11.1 scrolls the other way.
++        session.scrollLines(@as(isize, @intFromFloat(rows)));
+         if (session.scrollbarState().offset == before) return false;
+         session.snapshot_dirty = true;
+         // The runtime moved the position: remember it as the value the
+@@ -383,6 +406,59 @@
+         // scroll (the source-wins compare in `reconcile`).
+         session.last_bound_scrollback = session.currentState().scrollback;
          return true;
-     }
- 
++    }
++
 +    /// tmux-tx patch (native/patches/sdk-terminal-mouse.patch): when the
 +    /// program turned on mouse reporting (tmux with `mouse on`, vim,
 +    /// less), a wheel over the grid goes to the program as wheel-button
@@ -52,9 +71,10 @@ stay local selection. Applied by scripts/native.sh.
 +        if (steps == 0) return true;
 +        session.wheel_accum -= steps * cell_h;
 +        const cell = session.mouseCell(x, y);
-+        // Natural direction, like `wheel`: a positive delta reveals
-+        // history, which is wheel-up (button 64); negative is 65.
-+        const code: u32 = if (steps > 0) 64 else 65;
++        // Same sign as `wheel` (and every scroll region): a negative
++        // delta reveals history, which is wheel-up (button 64); a
++        // positive one is wheel-down (65).
++        const code: u32 = if (steps < 0) 64 else 65;
 +        const count: usize = @intFromFloat(@min(@abs(steps), 64));
 +        session.clearSelectionForInput();
 +        for (0..count) |_| session.mouseReport(self.gateway, pty, code, false, cell);
@@ -84,12 +104,10 @@ stay local selection. Applied by scripts/native.sh.
 +            .cancel => session.click_down = null,
 +            else => {},
 +        }
-+    }
-+
+     }
+ 
      /// Primary-pointer terminal selection. The emulator owns the
-     /// tracked pins and selection serialization; the canvas runtime
-     /// supplies only the gesture and the content-box geometry.
-@@ -543,6 +612,9 @@
+@@ -543,6 +619,9 @@
      last_bound_scrollback: u32 = 0,
      last_reported: ?canvas.TerminalState = null,
      wheel_accum: f32 = 0,
@@ -99,7 +117,7 @@ stay local selection. Applied by scripts/native.sh.
      /// Cell metrics at the last snapshot's tokens, shared by wheel
      /// delta-to-rows and pointer-to-cell selection.
      cell_width: f32 = 8,
-@@ -822,6 +894,41 @@
+@@ -822,6 +901,41 @@
  
      fn rows(session: *const Session) u16 {
          return @intCast(session.term.rows);
