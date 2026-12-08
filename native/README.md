@@ -87,6 +87,10 @@ tmux -L SERVER new-session -t '$SESSION' -s _txn-NONCE-SEQ \; \
   draws into (commands, text bytes, path elements). A full-screen
   3840 x 2160 pt window is about 444 x 119. A 3800 x 2050 pt test window
   got 356 x 108 in tmux, and all 108 rows of dense colour output drew.
+- The same patch moves the terminal's fixed object IDs above the last row.
+  The SDK gives row r the IDs `r << 16`, and its fixed IDs sat at row 97.
+  So a window with more than 96 rows failed every frame with
+  `DuplicateObjectId`: the app drew no terminal and did not take clicks.
 
 ## Start from Spotlight
 

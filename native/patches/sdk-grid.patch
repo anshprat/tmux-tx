@@ -13,6 +13,12 @@ and raise the per-view budgets the grid paints into:
   and txn's flair icons share this budget,
 - the text-cache and render-cache hash indexes, so they still index (and do
   not fall back to linear scans) at the new command count.
+- the painter's fixed object ids (0x61_xxxx) and the caller-reserved
+  range (0x62_xxxx) move to 0xF0_xxxx and 0xF1_xxxx, above the last row.
+  Row r owns ids r << 16, so rows 97 and 98 reused them, and a window
+  with more than 96 rows failed every frame with DuplicateObjectId
+  (terminal_grid.zig, terminal_grid_reference.zig and its test,
+  terminal_paint.ts).
 Applied by scripts/native.sh.
 
 --- a/src/primitives/canvas/terminal_grid.zig
@@ -33,6 +39,92 @@ Applied by scripts/native.sh.
  
  /// Painter budgets when the grid rides the WIDGET tree, where it shares
  /// the per-view stores with every other widget. The command reserve is
+@@ -267,10 +270,18 @@
+ }
+ 
+ /// An id offset the painter never emits (its own commands stay within
+-/// `id_base + [0, 0x61_ffff]`): callers layering commands over the grid
++/// `id_base + [0, 0xF0_ffff]`): callers layering commands over the grid
+ /// claim ids at `paintIdBase(id) + reserved_id_offset + n` (n < 2^16,
+ /// keeping the whole namespace under the 2^24 stride).
+-pub const reserved_id_offset: u64 = 0x62_0000;
++// tmux-tx patch: was 0x62_0000, with the painter's fixed ids at 0x61_xxxx.
++// Row r owns ids `r << 16`, so once rows pass 96 those collide with rows
++// 97 and 98 and the retained diff fails with DuplicateObjectId. Both now
++// sit above the last row (0xBF_xxxx at 192 rows) and under the 2^24 stride.
++pub const reserved_id_offset: u64 = 0xF1_0000;
++comptime {
++    std.debug.assert((max_rows << 16) <= 0xF0_0000);
++    std.debug.assert(reserved_id_offset + 0x1_0000 <= 1 << 24);
++}
+ 
+ pub fn cellMetrics(tokens: canvas.DesignTokens) TerminalCellMetrics {
+     if (tokens.terminal_paint_policy) |policy| return @import("terminal_paint_policy.zig").metrics(tokens, policy);
+--- a/src/primitives/canvas/terminal_grid_reference.zig
++++ b/src/primitives/canvas/terminal_grid_reference.zig
+@@ -256,7 +256,7 @@
+ 
+     // The terminal surface: full-bleed background under the grid.
+     try builder.fillRect(.{
+-        .id = ids.at(0x61_0000),
++        .id = ids.at(0xF0_0000),
+         .rect = options.background_frame orelse options.frame,
+         .fill = .{ .color = grid.background },
+     });
+@@ -265,7 +265,7 @@
+     // after a shrink the producer may still hold the pre-resize grid,
+     // and unclipped rows or wide cells would paint past the region. The
+     // clip makes the stale frame degrade to a cropped grid.
+-    try builder.pushClip(.{ .id = ids.at(0x61_0001), .rect = options.frame });
++    try builder.pushClip(.{ .id = ids.at(0xF0_0001), .rect = options.frame });
+ 
+     const origin_x = options.frame.x;
+     const origin_y = options.frame.y;
+@@ -651,13 +651,13 @@
+         };
+         if (options.focused and grid.running) {
+             try builder.fillRect(.{
+-                .id = ids.at(0x61_0002),
++                .id = ids.at(0xF0_0002),
+                 .rect = rect,
+                 .fill = .{ .color = cursor_color },
+             });
+         } else {
+             try builder.strokeRect(.{
+-                .id = ids.at(0x61_0002),
++                .id = ids.at(0xF0_0002),
+                 .rect = rect,
+                 .stroke = .{ .fill = .{ .color = cursor_color }, .width = 1 },
+             });
+@@ -670,7 +670,7 @@
+         const head_x = origin_x + @as(f32, @floatFromInt(head.x)) * cell_w;
+         const head_y = origin_y + @as(f32, @floatFromInt(head.y)) * cell_h;
+         try builder.strokeRect(.{
+-            .id = ids.at(0x61_0003),
++            .id = ids.at(0xF0_0003),
+             .rect = geometry.RectF.init(head_x, head_y, cell_w, cell_h),
+             .stroke = .{ .fill = .{ .color = tokens.colors.focus_ring }, .width = 1 },
+         });
+@@ -689,7 +689,7 @@
+             const thumb_h = @max(24, track_h * (visible / total));
+             const thumb_y = options.frame.y + (track_h - thumb_h) * (offset / @max(1, total - visible));
+             try builder.fillRect(.{
+-                .id = ids.at(0x61_0004),
++                .id = ids.at(0xF0_0004),
+                 .rect = geometry.RectF.init(
+                     options.frame.x + options.frame.width - 5,
+                     thumb_y,
+--- a/src/primitives/canvas/terminal_grid_tests.zig
++++ b/src/primitives/canvas/terminal_grid_tests.zig
+@@ -253,7 +253,7 @@
+     };
+     var nodes: [2]canvas.WidgetLayoutNode = undefined;
+     const layout = try canvas.layoutWidgetTree(terminal, terminal.frame, &nodes);
+-    const cursor_id = grid_model.paintIdBase(terminal.id) + 0x61_0002;
++    const cursor_id = grid_model.paintIdBase(terminal.id) + 0xF0_0002;
+ 
+     // Logical focus fills the cursor even when the modality-specific
+     // outer ring is quiet.
 --- a/src/primitives/canvas/commands.zig
 +++ b/src/primitives/canvas/commands.zig
 @@ -399,7 +399,7 @@
@@ -114,16 +206,20 @@ Applied by scripts/native.sh.
    const rows: NscTerminalRow[] = []; let at = 272;
    for (let r = 0; r < rowCount; r++) {
      if (at + 16 > request.length) throw new Error("truncated terminal row facts");
-@@ -350,7 +351,7 @@
+@@ -348,9 +349,10 @@
+   const size = w.getFloat32(104, true), cellW = w.getFloat32(108, true), cellH = w.getFloat32(112, true);
+   if (w.getUint32(116, true) !== 0) throw new Error("invalid terminal metric tail");
    const gridBg = nsctReadColor(w, 120), gridFg = nsctReadColor(w, 136), cursorColor = nsctReadColor(w, 152), selectionColor = nsctReadColor(w, 168), focusColor = nsctReadColor(w, 184), mutedColor = nsctReadColor(w, 200);
-   if (!p.fill(0x610000, background, gridBg) || !p.emit(2, 0x610001, frame, nscTerminalZeroColor)) return p.result(0);
+-  if (!p.fill(0x610000, background, gridBg) || !p.emit(2, 0x610001, frame, nscTerminalZeroColor)) return p.result(0);
++  // tmux-tx patch: fixed ids moved from 0x61xxxx (row 97 once rows pass 96) to 0xf0xxxx.
++  if (!p.fill(0xf00000, background, gridBg) || !p.emit(2, 0xf00001, frame, nscTerminalZeroColor)) return p.result(0);
    let textTotal = viewText, pathTotal = viewPaths, glyphs = 0, painted = 0;
 -  const textCeiling = Math.max(0, 32768 - textReserve), pathCeiling = Math.max(0, pathCapacity - pathReserve), seen = new Set<number>();
 +  const textCeiling = Math.max(0, 131072 - textReserve), pathCeiling = Math.max(0, pathCapacity - pathReserve), seen = new Set<number>();
    const thickness = p.max(1, nsctRound(f(size / 8)));
    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
      const row = rows[rowIndex]!;
-@@ -390,7 +391,7 @@
+@@ -390,7 +392,7 @@
          if (cp !== 0 && !skip && nsctBox(cp)) { boxCp = cp; cp = 0; }
          if (cp !== 0 && !skip) { cellBytes = cell.cluster.length; const primary = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : cp <= 0x10ffff ? 4 : 1; multi = cellBytes > primary; }
        }
@@ -132,7 +228,7 @@ Applied by scripts/native.sh.
        if (breaks && runLength > 0 && text.length > 0) {
          if (initialText + p.text.length + text.length > textCapacity) { torn = true; break; }
          const start = p.text.length; for (const b of text) p.text.push(b);
-@@ -411,7 +412,7 @@
+@@ -411,7 +413,7 @@
        }
        if (cp === 0) continue;
        if (runLength === 0) { runX = x; runFg = fg; runUnderline = underline; }
@@ -141,6 +237,25 @@ Applied by scripts/native.sh.
        for (let i = 0; i < take; i++) text.push(cell.cluster[i]!);
        runLength += cell.wide === 1 ? 2 : 1; breakAfterCluster = multi;
      }
+@@ -422,15 +424,15 @@
+     const x = f(frame.x + f(f(w.getUint32(216, true)) * cellW)), y = f(frame.y + f(f(w.getUint32(220, true)) * cellH)), shape = w.getUint32(224, true);
+     const color = { r: cursorColor.r, g: cursorColor.g, b: cursorColor.b, a: f((flags & 1) !== 0 ? 0.45 : 0.22) };
+     const rect = shape === 1 ? nsctRect(x, y, 2, cellH) : shape === 2 ? nsctRect(x, f(f(y + cellH) - 2), cellW, 2) : nsctRect(x, y, cellW, cellH);
+-    if (!p.emit((flags & 3) === 3 ? 0 : 1, 0x610002, rect, color, (flags & 3) === 3 ? 0 : 1)) return p.result(painted);
++    if (!p.emit((flags & 3) === 3 ? 0 : 1, 0xf00002, rect, color, (flags & 3) === 3 ? 0 : 1)) return p.result(painted);
+   }
+   if ((flags & 8) !== 0 && w.getUint32(232, true) < painted) {
+-    if (!p.stroke(0x610003, nsctRect(f(frame.x + f(f(w.getUint32(228, true)) * cellW)), f(frame.y + f(f(w.getUint32(232, true)) * cellH)), cellW, cellH), focusColor, 1)) return p.result(painted);
++    if (!p.stroke(0xf00003, nsctRect(f(frame.x + f(f(w.getUint32(228, true)) * cellW)), f(frame.y + f(f(w.getUint32(232, true)) * cellH)), cellW, cellH), focusColor, 1)) return p.result(painted);
+   }
+   const offset = w.getUint32(236, true), visible = w.getUint32(240, true), total = w.getUint32(244, true);
+   if (total > visible && offset + visible < total) {
+     const t = f(total), v = f(visible), thumb = p.max(24, f(frame.height * f(v / t))), y = f(frame.y + f(f(frame.height - thumb) * f(f(offset) / p.max(1, f(t - v)))));
+-    if (!p.fill(0x610004, nsctRect(f(f(frame.x + frame.width) - 5), y, 3, thumb), { r: mutedColor.r, g: mutedColor.g, b: mutedColor.b, a: f(0.6) })) return p.result(painted);
++    if (!p.fill(0xf00004, nsctRect(f(f(frame.x + frame.width) - 5), y, 3, thumb), { r: mutedColor.r, g: mutedColor.g, b: mutedColor.b, a: f(0.6) })) return p.result(painted);
+   }
+   p.emit(6, 0, nscTerminalZeroRect, nscTerminalZeroColor); return p.result(painted);
+ }
 --- a/packages/core/src/runtime_policy.ts
 +++ b/packages/core/src/runtime_policy.ts
 @@ -2180,7 +2180,7 @@
