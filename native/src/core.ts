@@ -12,8 +12,9 @@
 //
 // Scrolling. With tmux `mouse on` (the usual case), the terminal sends the
 // wheel to tmux, as any terminal does, and tmux scrolls its whole history in
-// copy mode. Native SDK 0.11.1 does not do that by itself:
-// patches/sdk-terminal-wheel.patch adds it. With `mouse off`, the wheel
+// copy mode. Plain clicks go to tmux too, so clickable TUI text works.
+// Native SDK 0.11.1 does neither by itself: patches/sdk-terminal-mouse.patch
+// adds both. With `mouse off`, the wheel
 // scrolls the terminal's own history. For that case the terminal first
 // prints the window's last lines, and runs tmux with TERM=txn-256color
 // (xterm-256color without the alternate screen, which keeps no history).
